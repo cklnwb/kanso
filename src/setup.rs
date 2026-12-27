@@ -1,4 +1,5 @@
 use crate::app::color_frame;
+use crate::browser;
 use crate::lang;
 use crate::layout::Rc4;
 use crate::picker;
@@ -6,7 +7,7 @@ use crate::search;
 use crate::store::{Config, Startup, Store};
 use crate::theme;
 use crate::ui::{Colors, Font, Painter, paint, text_width};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -18,6 +19,7 @@ const CLASS: PCWSTR = w!("KansoSetup");
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Language,
+    Browser,
     Theme,
     Search,
     Address,
@@ -59,13 +61,14 @@ struct Setup {
 
 thread_local! {
     static S: RefCell<Option<Setup>> = const { RefCell::new(None) };
+    static BROWSER: Cell<bool> = const { Cell::new(false) };
 }
 
 fn row(kind: Kind, label: &'static str, options: &[&str], now: usize) -> Row {
     Row { kind, label, options: options.iter().map(|s| s.to_string()).collect(), now }
 }
 
-fn rows(store: &Store, cfg: &Config) -> Vec<Row> {
+fn rows(store: &Store, cfg: &Config, default: bool) -> Vec<Row> {
     let themes = theme::names(&cfg.theme);
     let theme = theme::load(&store.dir, &cfg.theme);
     let g = &cfg.general;
@@ -87,6 +90,10 @@ fn rows(store: &Store, cfg: &Config) -> Vec<Row> {
         ),
         row(Kind::AskProfile, tr!("Profile picker", "プロファイルの選択画面", "用户配置选择画面"), &[tr!("At every startup", "起動時に表示", "每次启动时显示"), tr!("Don't show", "表示しない", "不显示")], !store.ask_profile() as usize),
     ];
+    if !default {
+        let yes = tr!("Yes (opens the Windows settings)", "する（Windows の設定が開きます）", "是（将打开 Windows 设置）");
+        v.insert(1, row(Kind::Browser, tr!("Make Kanso the default?", "既定のブラウザにしますか？", "设为默认浏览器？"), &[yes, tr!("No", "しない", "否")], 1));
+    }
     if store.ad_block().is_none() {
         v.push(row(Kind::AdBlock, tr!("Ad blocker", "広告ブロック", "广告拦截"), &[tr!("Use", "使う", "使用"), tr!("Don't use", "使わない", "不使用")], 0));
     }
@@ -98,6 +105,10 @@ fn save(store: &Store, cfg: &Config, rows: &[Row]) -> bool {
     for r in rows {
         ok &= match r.kind {
             Kind::Language => store.set_config("general", "language", &format!("\"{}\"", lang::CHOICES[r.now].0)),
+            Kind::Browser => {
+                BROWSER.set(r.now == 0);
+                true
+            }
             Kind::Theme => theme::save(&store.dir, &theme::names(&cfg.theme)[r.now]),
             Kind::Search => {
                 let own = &cfg.general.own_search;
@@ -210,6 +221,10 @@ impl Setup {
     }
 }
 
+pub fn wants_default() -> bool {
+    BROWSER.take()
+}
+
 pub fn focus_existing() -> bool {
     picker::focus_window(CLASS)
 }
@@ -218,9 +233,10 @@ pub fn ask(store: &Store) -> bool {
     store.set_setup(true);
     let cfg = store.config().0;
     let first = lang::now();
+    let default = browser::is_default();
     let mut others = [0, 1, 2].map(|i| {
         lang::set(i);
-        Some(rows(store, &cfg))
+        Some(rows(store, &cfg, default))
     });
     lang::set(first);
     let rows = others[first].take().unwrap_or_default();
@@ -319,12 +335,15 @@ mod tests {
         let cfg = s.config().0;
         s.set_setup(true);
         assert!(Store::first_time(&d));
-        let mut v = rows(&s, &cfg);
-        assert_eq!(v.len(), 8);
+        let mut v = rows(&s, &cfg, false);
+        assert_eq!(v.len(), 9);
+        assert!(v[1].kind == Kind::Browser && v[1].now == 1);
+        v[1].now = 0;
+        assert!(save(&s, &cfg, &v[1..2]) && wants_default() && !wants_default());
         for r in &mut v {
             r.now = 1;
         }
-        assert!(save(&s, &cfg, &v));
+        assert!(save(&s, &cfg, &v) && !wants_default());
         s.set_setup(false);
         assert!(!Store::first_time(&d));
         let c = s.config().0;
@@ -334,7 +353,7 @@ mod tests {
         assert!(s.two_rows() && s.session().marks && !s.ask_profile());
         assert!(s.startup(c.general.restore) == Startup::ALL[1].0);
         assert_eq!(s.ad_block(), Some(None));
-        let v = rows(&s, &c);
+        let v = rows(&s, &c, true);
         assert_eq!(v.len(), 7);
         assert!(v.iter().filter(|r| r.kind != Kind::Language).all(|r| r.now == 1));
         let _ = std::fs::remove_dir_all(&d);

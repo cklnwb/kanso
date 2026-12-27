@@ -653,7 +653,6 @@ struct Tab {
     seen: u64,
     recorded: String,
     at: (String, i32),
-    unloaded: bool,
 }
 
 impl Tab {
@@ -661,7 +660,7 @@ impl Tab {
         Tab {
             id, generation: 0, url, title, page: Page::None, pending: None, loading: false, suspended: false,
             suspending: false, audio: false, dirty: false, downloads: 0, zoom: 1.0, icon: None, icon_png: vec![],
-            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0), unloaded: false,
+            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0),
         }
     }
     fn wid(&self) -> Wid {
@@ -877,6 +876,9 @@ pub fn run() {
             MessageBoxW(None, PCWSTR(m.as_ptr()), w!("Kanso"), MB_ICONERROR);
             return;
         }
+        if setup::wants_default() {
+            post_to(MAIN.get(), Ev::Setting(settings::Id::Browser, settings::Change::Press));
+        }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             if maker::key(&m) || settings::key(&m) {
@@ -973,7 +975,7 @@ fn restored(ses: &Session, seen: &mut HashSet<TabId>) -> (Vec<Tab>, Option<Node>
         .tabs
         .iter()
         .filter(|t| seen.insert(t.id))
-        .map(|t| Tab { at: (t.url.clone(), t.at), unloaded: true, ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
+        .map(|t| Tab { at: (t.url.clone(), t.at), ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
         .collect();
     let mut layout = ses.layout.clone();
     for id in ses.layout.iter().flat_map(|l| l.leaves()) {
@@ -1770,7 +1772,6 @@ impl App {
         } else {
             t.title.clear();
         }
-        t.unloaded = false;
         t.url = url;
         self.save = true;
     }
@@ -1838,7 +1839,7 @@ impl App {
         }
         let keys = self.keys.clone();
         let back = self.cur(w).map(|t| t.at.clone()).filter(|a| a.1 > 0 && self.tab(w.0).is_some_and(|t| t.url == a.0));
-        let still = self.cur(w).and_then(|t| (std::mem::take(&mut t.unloaded) && video::plays(&t.url)).then(|| t.url.clone()));
+        let still = self.cur(w).map(|t| t.pending.as_ref().map_or_else(|| t.url.clone(), NewWindow::url)).filter(|u| video::plays(u));
         let o = PageOptions { dark: self.page_scheme(), save_passwords: self.cfg.general.save_passwords, back, still };
         let size = self.inner(self.areas().panes);
         let hwnd = self.hwnd;
@@ -1890,7 +1891,6 @@ impl App {
             }
         }
         t.generation += 1;
-        t.unloaded = true;
         (t.warn, t.probing) = (None, None);
         t.loading = false;
         t.suspended = false;

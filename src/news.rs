@@ -16,6 +16,11 @@ pub const TITLE: &str = "What's New";
 pub type Note = (&'static str, &'static [Text]);
 
 pub const NOTES: &[Note] = &[
+    ("0.4.0", &[
+        ["The first start asks whether to make Kanso the default browser", "最初に開いたときに、既定のブラウザにするかどうかを聞きます", "首次启动时会询问是否设为默认浏览器"],
+        ["YouTube videos wait for you to press play when a tab is opened or Kanso starts", "YouTubeの動画は、タブを開いたときも起動し直したときも、再生を押すまで始まりません", "打开标签页或重新启动时，YouTube 视频会等您按下播放才开始"],
+        ["YouTube's theater mode is remembered after Kanso is closed", "YouTubeのシアターモードを、Kansoを閉じても覚えています", "关闭 Kanso 后仍会记住 YouTube 的影院模式"],
+    ]),
     ("0.3.0", &[
         ["After an update, Kanso shows what is new. You can see it again under Settings > Other", "新しい版になったとき、何が変わったかを表示します。設定の「その他」からいつでも見直せます", "更新后会显示新增内容。可随时在“设置 > 其他”中再次查看"],
         ["The address bar below the tabs is shorter, and its text starts at the left", "タブの下の段のアドレスバーを短くし、文字を左に寄せました", "标签页下方的地址栏变短，文字靠左显示"],

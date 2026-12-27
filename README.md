@@ -21,7 +21,7 @@ Kanso needs Microsoft WebView2. Windows 11 includes it. If it is missing, for ex
 
 ## First start
 
-The first start asks for the language, theme, search engine, address bar position, bookmarks bar, what opens at startup, the profile picker and the ad blocker. Press `Esc` to start without changing anything.
+The first start asks for the language, whether to make Kanso the default browser, the theme, search engine, address bar position, bookmarks bar, what opens at startup, the profile picker and the ad blocker. Press `Esc` to start without changing anything.
 
 You can change all of it later in Settings. To see the setup again, press Run again under Settings > Other, close all Kanso windows and start again.
 
@@ -56,7 +56,7 @@ From the left, the top row has the home button, back and forward (only when they
 
 ## Default browser
 
-Press Choose under Settings > General > Default browser. Windows opens its own settings; choose Kanso there. Windows does not let programs change this by themselves. After that, links from other programs open in the Kanso window that is already open, or in the profile picker if none is.
+Choose Yes on the first start, or press Choose under Settings > General > Default browser. Windows opens its own settings; choose Kanso there. Windows does not let programs change this by themselves. After that, links from other programs open in the Kanso window that is already open, or in the profile picker if none is.
 
 If you delete Kanso, choose another default browser first.
 
@@ -104,7 +104,8 @@ The number at the top right covers all open profiles.
 - Above 300 MB, counted before handing memory back, hidden tabs are unloaded, oldest first, until the total fits. They reload when you view them again
 - Hidden tabs are unloaded after 15 minutes in any case
 - Tabs that are playing, loading or downloading, and sites listed under `keep`, are left alone. Pages with unfinished text are not unloaded, but text inside embedded frames cannot be detected
-- A YouTube video in an unloaded tab stays paused until you press play. The same goes for tabs restored when Kanso starts
+- A YouTube video in a new, unloaded or restored tab stays paused until you press play. Videos you choose after that in the same tab play as usual
+- Theater mode on YouTube is remembered after Kanso is closed
 - An unloaded tab returns to where you were reading, but loses its back history. The position can be off on pages where only a part scrolls or whose content changes
 - Just after loading, while in use, or on heavy pages, Kanso uses more than 100 MB
 

@@ -4,12 +4,14 @@ use crate::search;
 use crate::ui::wide;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result, s};
 
+static NEXT_MARK: AtomicU32 = AtomicU32::new(0);
 static LOADER: &[u8] = include_bytes!("../assets/WebView2Loader.dll");
 
 const PAGE_SCRIPT: &str = "(()=>{const w=window.chrome&&chrome.webview;if(!w||window!==top)return;let d=0;\
@@ -40,18 +42,28 @@ setTimeout(go,100)}};go()}})()"
     )
 }
 
+const THEATER_SCRIPT: &str = ";(()=>{if(window!==top||location.host!=='www.youtube.com')return;\
+const keep=()=>{const m=/(?:^|; )wide=(\\d)/.exec(document.cookie);if(m)document.cookie=`wide=${m[1]};domain=.youtube.com;path=/;max-age=31536000;secure`};\
+const soon=e=>{if(e.isTrusted)setTimeout(keep,500)};addEventListener('click',soon,true);addEventListener('keyup',soon,true);addEventListener('pagehide',keep);keep()})()";
+
 fn still_script(url: &str) -> String {
+    let now = crate::store::now();
     let url = serde_json::to_string(url).unwrap_or_default();
-    let until = (crate::store::now() + 60) * 1000;
+    let until = (now + 60) * 1000;
+    let mark = format!("{now}-{}", NEXT_MARK.fetch_add(1, Ordering::Relaxed));
     format!(
-        "(()=>{{if(window!==top||location.href!=={url}||Date.now()>{until})return;\
-const n=performance.getEntriesByType('navigation')[0];if(n&&n.type!=='navigate')return;\
-const P=HTMLMediaElement.prototype,old=P.play;\
-const mine=function(){{return Promise.reject(new DOMException('play() was blocked','NotAllowedError'))}};P.play=mine;\
-const hold=e=>{{if(e.target instanceof HTMLMediaElement)e.target.pause()}};addEventListener('play',hold,true);\
-const free=e=>{{if(!e.isTrusted||e.ctrlKey||e.altKey||e.metaKey||/^(Control|Shift|Alt|Meta)$/.test(e.key))return;\
-if(P.play===mine)P.play=old;removeEventListener('play',hold,true);for(const k of ['mousedown','touchstart','keydown'])removeEventListener(k,free,true)}};\
-for(const k of ['mousedown','touchstart','keydown'])addEventListener(k,free,true)}})()"
+        ";(()=>{{const id=u=>{{u=new URL(u);return (u.pathname.startsWith('/embed/')?'light ':'')+(u.searchParams.get('v')||u.pathname.split('/')[u.host==='youtu.be'?1:2])}};\
+if(window!==top||!/(^|\\.)youtube\\.com$/.test(location.host)||Date.now()>{until}||sessionStorage.kansoPlayed==='{mark}')return;\
+const first=id({url}),here=()=>id(location.href)===first;if(!here())return;\
+const n=performance.getEntriesByType('navigation')[0];if(n&&n.type==='reload')return;\
+const P=HTMLMediaElement.prototype,old=P.play,kinds=['mousedown','touchstart','keydown'];\
+const free=()=>{{sessionStorage.kansoPlayed='{mark}';if(P.play===mine)P.play=old;removeEventListener('play',hold,true);for(const k of kinds)removeEventListener(k,press,true)}};\
+const mine=function(){{if(!here()){{free();return old.call(this)}}return Promise.reject(new DOMException('play() was blocked','NotAllowedError'))}};P.play=mine;\
+const hold=e=>{{if(!here())free();else if(e.target instanceof HTMLMediaElement)e.target.pause()}};addEventListener('play',hold,true);\
+const press=e=>{{const t=e.composedPath()[0];if(!e.isTrusted||!(t instanceof Element))return;\
+if(e.type==='keydown'?!e.ctrlKey&&!e.altKey&&!e.metaKey&&(e.code==='KeyK'||[' ','Enter','MediaPlayPause'].includes(e.key))&&!t.closest('input,textarea,[contenteditable=true]')\
+:t.closest('a,.html5-video-player,ytmusic-player,ytmusic-player-bar,ytmusic-play-button-renderer'))free()}};\
+for(const k of kinds)addEventListener(k,press,true)}})()"
     )
 }
 
@@ -144,12 +156,12 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
         }
         set_scheme(&wv, o.dark);
         let mut script = PAGE_SCRIPT.replace("@ADD@", tr!("Add to Kanso", "Kanso に追加", "添加至 Kanso"));
+        script += THEATER_SCRIPT;
         if let Some((url, y)) = &o.back {
             script += ";";
             script += &return_script(url, *y);
         }
         if let Some(url) = &o.still {
-            script += ";";
             script += &still_script(url);
         }
         let script = wide(&script);
@@ -388,6 +400,10 @@ pub struct NewWindow {
 }
 
 impl NewWindow {
+    pub fn url(&self) -> String {
+        take(|p| unsafe { self.args.Uri(p) })
+    }
+
     pub fn finish(self, target: Option<&ICoreWebView2>) {
         unsafe {
             if let Some(w) = target {
