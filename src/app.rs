@@ -5165,7 +5165,7 @@ fn middle(x: i32, w: i32, from: i32, to: i32, least: i32) -> (i32, i32) {
 }
 
 fn bar_font(t: &crate::store::Theme, dpi: u32) -> Font {
-    Font::new(&crate::store::Theme { size: "medium".into(), ..t.clone() }, dpi)
+    Font::new(&crate::store::Theme { size: "large".into(), ..t.clone() }, dpi)
 }
 
 fn list_font(t: &crate::store::Theme, dpi: u32) -> Font {

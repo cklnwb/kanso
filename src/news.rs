@@ -27,6 +27,7 @@ pub const NOTES: &[Note] = &[
         ["Tabs keep their full width until the row is full, then all shrink little by little", "タブは、置く場所がなくなるまで同じ幅のままで、そのあと全部が少しずつ縮みます", "标签页在占满一行之前保持原宽度，之后一起逐渐变窄"],
         ["Settings > Appearance > When there are many tabs: shrink, scroll, list or show the name", "タブが多いときの並べ方を選べます（設定の「見た目」：縮める・横に送る・一覧にまとめる・名前を浮かせる）", "可在“设置 > 外观”中选择标签页较多时的显示方式：缩小、滚动、列表或悬浮名称"],
         ["YouTube videos no longer start by themselves when an unloaded tab is opened again", "片付けられたYouTubeのタブを開き直しても、動画が勝手に再生されません", "重新打开已清理的 YouTube 标签页时，视频不再自动播放"],
+        ["The tab bar, address bar and bookmarks toolbar are larger", "タブバー・アドレスバー・ブックマークツールバーを大きくしました", "标签栏、地址栏和书签工具栏变大了"],
         ["The “…” menu is smaller", "「…」のメニューを小さくしました", "“…”菜单变小了"],
         ["The vertical tab list has been removed. Use the tabs at the top, or search them from the palette", "縦のタブ一覧をなくしました。上のタブか、パレットのタブ検索を使ってください", "已移除垂直标签页列表。请使用顶部标签页，或在面板中搜索标签页"],
     ]),
