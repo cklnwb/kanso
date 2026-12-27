@@ -2381,7 +2381,7 @@ impl App {
                 parts.push(format!("{:.0}%", t.zoom * 100.0));
             }
             if self.kept(&t.url) {
-                parts.push(tr!("Keep in memory", "破棄しない", "不清理").into());
+                parts.push(tr!("Keep in memory", "常にアクティブ", "始终活动").into());
             }
             while !parts.is_empty() && text_width(p.f, &parts.join("   ")) > l.w / 2 {
                 parts.pop();
@@ -2865,7 +2865,7 @@ impl App {
         }
         items.push((MENU_FOLDER, tr!("New folder", "新しいフォルダー", "新建文件夹")));
         if bar {
-            items.extend([(0, ""), (MENU_PANE, tr!("Organize in the side list", "右の一覧で整理する", "在右侧列表中整理")), (MENU_HIDE, tr!("Hide toolbar", "ツールバーを隠す", "隐藏工具栏"))]);
+            items.extend([(0, ""), (MENU_PANE, tr!("Organize in the side list", "右の一覧で整理する", "在右侧列表中整理")), (MENU_HIDE, tr!("Hide bookmarks bar", "ブックマークバーを隠す", "隐藏书签栏"))]);
         }
         MENU.set(Some(Menu { at: POINT { x, y }, items, path: row.map(|r| r.0).unwrap_or_default(), confirm, links: vec![] }));
         unsafe {
@@ -3338,7 +3338,7 @@ impl App {
                 if ok {
                     self.sites.clear();
                 }
-                self.say(if ok { tr!("Imported passwords deleted", "取り込んだパスワードを消しました", "已删除导入的密码") } else { tr!("Could not delete", "消せませんでした", "无法删除") });
+                self.say(if ok { tr!("Imported passwords deleted", "インポートしたパスワードを削除しました", "已删除导入的密码") } else { tr!("Could not delete", "消せませんでした", "无法删除") });
             }
             What::GotDir => shell_open("shell:Downloads"),
             What::Got(p) => {
@@ -3490,9 +3490,9 @@ impl App {
             self.jobs.extend(list.map(|a| Job::Remove(a.id.clone())));
             self.run_jobs();
         } else if self.fetching {
-            self.say(tr!("Still downloading. Please wait a moment", "取り寄せている途中です。少し待ってください", "正在获取，请稍候"));
+            self.say(tr!("Still downloading. Please wait a moment", "ダウンロード中です。少し待ってください", "正在获取，请稍候"));
         } else {
-            self.say(tr!("Downloading the ad blocker", "広告ブロックを取り寄せています", "正在获取广告拦截程序"));
+            self.say(tr!("Downloading the ad blocker", "広告ブロックをダウンロードしています", "正在获取广告拦截程序"));
             self.fetch_ad_block();
         }
     }
@@ -3513,28 +3513,28 @@ impl App {
         let mut look = vec![
             row(Id::Language, tr!("Language", "言語（Language）", "语言（Language）"), "", Choice(lang::CHOICES.iter().map(|c| c.1.into()).collect(), lang::now())),
             theme,
-            row(Id::NewTheme, tr!("Add a theme", "テーマを追加する", "添加主题"), tr!("Choose your own colors", "背景・文字・差し色を自分で決める", "自选背景、文字和强调色"), Button(tr!("Add…", "追加…", "添加…").into())),
-            row(Id::Font, tr!("Font", "フォント", "字体"), tr!("Typeface of the Kanso window", "文字の形", "Kanso 界面所用的字体"), Button(format!("{}  ▾", t.font))),
+            row(Id::NewTheme, tr!("Create a theme", "テーマを作成", "创建主题"), tr!("Choose the background, text and accent colors", "背景・文字・アクセントの色を選べます", "可选择背景、文字和强调色"), Button(tr!("Create…", "作成…", "创建…").into())),
+            row(Id::Font, tr!("Font", "フォント", "字体"), tr!("Used in the Kanso window", "Kanso の画面で使うフォント", "用于 Kanso 界面"), Button(format!("{}  ▾", t.font))),
             row(
-                Id::FontSize, tr!("Text size", "文字の大きさ", "文字大小"), tr!("Text in this window changes when you reopen it", "この画面の文字は、開き直すと変わります", "此窗口中的文字在重新打开后改变"),
+                Id::FontSize, tr!("Font size", "フォントサイズ", "字体大小"), tr!("This window changes when you reopen it", "この設定画面には、開き直すと反映されます", "此设置窗口在重新打开后生效"),
                 Step(format!("{}", t.font_size), t.font_size > FONT_SIZES.0, t.font_size < FONT_SIZES.1),
             ),
-            row(Id::Address, tr!("Address bar position", "アドレスバーの場所", "地址栏位置"), "", Choice(vec![tr!("Beside the tabs", "タブの右横", "标签页右侧").into(), tr!("Below the tabs", "タブの下の段", "标签页下方").into()], self.two_rows as usize)),
+            row(Id::Address, tr!("Address bar position", "アドレスバーの位置", "地址栏位置"), "", Choice(vec![tr!("Beside the tabs", "タブの横", "标签页旁边").into(), tr!("Below the tabs", "タブの下", "标签页下方").into()], self.two_rows as usize)),
             row(
-                Id::Tabs, tr!("When there are many tabs", "タブが多いとき", "标签页较多时"),
+                Id::Tabs, tr!("Tab layout", "タブの表示方法", "标签页显示方式"),
                 [
-                    tr!("Tabs shrink until only the site icon is left", "サイトの印だけになるまで縮む", "缩小到只剩网站图标"),
-                    tr!("Tabs keep their full width. Use the arrows or the mouse wheel for the rest", "縮めずに並べる。残りは左右の矢印かホイールで送る", "不缩小标签页，用箭头或滚轮查看其余标签页"),
-                    tr!("Tabs keep their full width. Choose the rest from the “+” number", "縮めずに並べる。残りは「+」の付いた数字から選ぶ", "不缩小标签页，从“+”数字中选择其余标签页"),
-                    tr!("Tabs shrink. Point at one to show its name and × below", "縮んだタブにマウスを乗せると、名前と×が下に出る", "标签页会缩小，指向时在下方显示名称和 ×"),
+                    tr!("Tabs shrink down to their icons when the row is full", "入りきらないときは、アイコンだけになるまで縮小します", "放不下时缩小到只剩图标"),
+                    tr!("Tabs keep their width. Scroll with the arrows or the mouse wheel", "タブの幅は変えず、矢印かマウスホイールでスクロールします", "标签页宽度不变，用箭头或滚轮滚动"),
+                    tr!("Tabs keep their width. The rest are listed under the “+” number", "タブの幅は変えず、入りきらないタブは「+」の数字から選びます", "标签页宽度不变，其余标签页从“+”数字中选择"),
+                    tr!("Point at a shrunken tab to show its name and ×", "縮小したタブにマウスを乗せると、名前と×を表示します", "指向缩小的标签页时显示名称和 ×"),
                 ][g.tabs()],
-                Choice([tr!("Shrink", "縮める", "缩小"), tr!("Scroll", "横に送る", "滚动"), tr!("List", "一覧にまとめる", "列表"), tr!("Show name", "名前を浮かせる", "悬浮名称")].map(String::from).to_vec(), g.tabs()),
+                Choice([tr!("Shrink", "縮小", "缩小"), tr!("Scroll", "スクロール", "滚动"), tr!("List", "一覧", "列表"), tr!("Shrink and show name", "縮小して名前を表示", "缩小并显示名称")].map(String::from).to_vec(), g.tabs()),
             ),
-            row(Id::Marks, tr!("Bookmarks toolbar", "ブックマークツールバー", "书签工具栏"), tr!("Show below the address bar", "アドレスバーの下に並べる", "显示在地址栏下方"), Switch(self.marks)),
-            row(Id::Dark, tr!("Ask sites to use dark colors", "サイトも暗い配色にする", "让网站也使用深色"), tr!("When off, follows the Windows setting", "オフなら、Windows の設定に合わせる", "关闭时跟随 Windows 设置"), Switch(g.dark)),
+            row(Id::Marks, tr!("Show bookmarks bar", "ブックマークバーを表示", "显示书签栏"), tr!("Below the address bar", "アドレスバーの下に表示します", "显示在地址栏下方"), Switch(self.marks)),
+            row(Id::Dark, tr!("Show sites in dark mode", "サイトをダークモードで表示", "以深色模式显示网站"), tr!("When off, follows the Windows setting", "オフのときは Windows の設定に従います", "关闭时跟随 Windows 设置"), Switch(g.dark)),
         ];
         if theme::is_own(&self.theme) {
-            look.insert(3, row(Id::EditTheme, &trf!("Change or delete “{}”", "「{}」を変える・消す", "更改或删除“{}”", self.theme), "", Button(tr!("Change…", "変える…", "更改…").into())));
+            look.insert(3, row(Id::EditTheme, &trf!("Edit “{}”", "「{}」を編集", "编辑“{}”", self.theme), "", Button(tr!("Edit…", "編集…", "编辑…").into())));
         }
         let engines = search::engines(&g.own_search);
         let startup = self.store.startup(g.restore);
@@ -3542,66 +3542,66 @@ impl App {
         let start = vec![
             row(
                 Id::Browser, tr!("Default browser", "既定のブラウザ", "默认浏览器"),
-                if browser::is_default() { tr!("Links from other apps open in Kanso", "ほかのアプリのリンクは Kanso で開きます", "其他应用中的链接会用 Kanso 打开") } else { tr!("Choose Kanso in the Windows settings that open", "開く Windows の設定で Kanso を選ぶ", "在打开的 Windows 设置中选择 Kanso") },
-                Button(tr!("Choose…", "設定する…", "设置…").into()),
+                if browser::is_default() { tr!("Kanso is your default browser", "Kanso が既定のブラウザです", "Kanso 是默认浏览器") } else { tr!("Choose Kanso in the Windows settings", "Windows の設定画面で Kanso を選んでください", "请在 Windows 设置中选择 Kanso") },
+                Button(tr!("Choose…", "設定…", "设置…").into()),
             ),
             row(
                 Id::Search, tr!("Search engine", "検索エンジン", "搜索引擎"), "",
                 Choice(engines.iter().map(|e| e.0.into()).collect(), engines.iter().position(|e| e.1 == g.search).unwrap_or(0)),
             ),
             row(
-                Id::Startup, tr!("Open at startup", "起動したときに開くもの", "启动时打开"), tr!("Applies to this profile only", "このプロファイルだけの設定", "仅适用于此用户配置"),
+                Id::Startup, tr!("On startup", "起動時に開くページ", "启动时打开的页面"), tr!("For this profile only", "このプロファイルにだけ適用されます", "仅适用于此用户配置"),
                 Choice(
-                    [tr!("Home", "ホームだけ", "仅主页"), tr!("Last tabs and home", "前のタブとホーム", "上次的标签页和主页"), tr!("Last tabs", "前のタブだけ", "仅上次的标签页")].map(String::from).to_vec(),
+                    [tr!("Home", "ホーム", "主页"), tr!("Last tabs and home", "前回のタブとホーム", "上次的标签页和主页"), tr!("Last tabs", "前回のタブ", "上次的标签页")].map(String::from).to_vec(),
                     all.iter().position(|s| s.0 == startup).unwrap_or(0),
                 ),
             ),
-            row(Id::NewTab, tr!("Sites on the home page", "ホームに出すサイト", "主页上的网站"), "", Choice([tr!("None", "なし", "无"), tr!("Often visited", "よく見るサイト", "经常访问"), tr!("Bookmarks", "ブックマーク", "书签")].map(String::from).to_vec(), g.new_tab())),
-            row(Id::Shortcuts, tr!("Shortcuts on the home page", "ホームにショートカット一覧を出す", "在主页显示快捷键"), tr!("At the bottom right", "右下に並べる", "显示在右下角"), Switch(g.shortcuts)),
-            row(Id::AskProfile, tr!("Choose a profile at every startup", "起動するたびにプロファイルを選ぶ", "每次启动时选择用户配置"), tr!("When off, the last one opens right away", "オフなら、最後に使ったものをすぐ開く", "关闭时直接打开上次使用的配置"), Switch(self.store.ask_profile())),
+            row(Id::NewTab, tr!("Sites on the home page", "ホームに表示するサイト", "主页上的网站"), "", Choice([tr!("None", "なし", "无"), tr!("Often visited", "よく見るサイト", "经常访问"), tr!("Bookmarks", "ブックマーク", "书签")].map(String::from).to_vec(), g.new_tab())),
+            row(Id::Shortcuts, tr!("Show keyboard shortcuts on the home page", "ホームにショートカットキーを表示", "在主页显示快捷键"), tr!("At the bottom right", "右下に表示します", "显示在右下角"), Switch(g.shortcuts)),
+            row(Id::AskProfile, tr!("Choose a profile on startup", "起動時にプロファイルを選択", "启动时选择用户配置"), tr!("When off, the last profile opens", "オフのときは、前回のプロファイルで開きます", "关闭时打开上次的用户配置"), Switch(self.store.ask_profile())),
         ];
         let mut safe = vec![
-            row(Id::WarnHttp, tr!("Warn before opening unencrypted sites", "暗号化されていないサイトの前で警告する", "打开未加密的网站前发出警告"), tr!("Sites that start with http", "http で始まるサイト", "以 http 开头的网站"), Switch(g.warn_http)),
-            row(Id::SavePasswords, tr!("Offer to save passwords", "パスワードの保存を尋ねる", "询问是否保存密码"), tr!("Asked when you sign in to a site", "ログインしたときに出る確認", "登录网站时询问"), Switch(g.save_passwords)),
-            row(Id::Import, tr!("Import passwords and bookmarks", "パスワード・ブックマークを取り込む", "导入密码和书签"), tr!("Choose a file exported from Chrome or another browser", "Chrome などで書き出したファイルを選ぶ", "选择从 Chrome 等浏览器导出的文件"), Button(tr!("Choose file…", "ファイルを選ぶ…", "选择文件…").into())),
+            row(Id::WarnHttp, tr!("Warn before opening insecure sites", "安全でないサイトを開く前に警告", "打开不安全的网站前发出警告"), tr!("Sites that start with http and are not encrypted", "暗号化されていない http のサイトが対象です", "适用于未加密的 http 网站"), Switch(g.warn_http)),
+            row(Id::SavePasswords, tr!("Offer to save passwords", "パスワードを保存するか確認", "询问是否保存密码"), tr!("When you sign in to a site", "サイトにログインしたときに確認します", "登录网站时询问"), Switch(g.save_passwords)),
+            row(Id::Import, tr!("Import passwords and bookmarks", "パスワードとブックマークをインポート", "导入密码和书签"), tr!("From a file exported by Chrome or another browser", "Chrome などからエクスポートしたファイルを使います", "使用从 Chrome 等浏览器导出的文件"), Button(tr!("Choose file…", "ファイルを選択…", "选择文件…").into())),
         ];
         if !self.sites.is_empty() {
-            safe.push(row(Id::ClearLogins, tr!("Delete imported passwords", "取り込んだパスワードを消す", "删除导入的密码"), "", Button(tr!("Delete all…", "すべて消す…", "全部删除…").into())));
+            safe.push(row(Id::ClearLogins, tr!("Delete imported passwords", "インポートしたパスワードを削除", "删除导入的密码"), "", Button(tr!("Delete all…", "すべて削除…", "全部删除…").into())));
         }
-        safe.push(row(Id::ClearHistory, tr!("Clear browsing history", "閲覧履歴を消す", "清除浏览记录"), &trf!("{} entries now", "いま {} 件", "现有 {} 条", self.store.history.len()), Button(tr!("Delete all…", "すべて消す…", "全部删除…").into())));
+        safe.push(row(Id::ClearHistory, tr!("Delete browsing history", "閲覧履歴を削除", "删除浏览记录"), &trf!("{} entries", "現在 {} 件", "现有 {} 条", self.store.history.len()), Button(tr!("Delete all…", "すべて削除…", "全部删除…").into())));
         let ad = self.has_ad_block();
         let others = self.added.iter().filter(|a| !webstore::is_ad_block(&a.id)).count();
         let ext = vec![
-            row(Id::AdBlock, tr!("Ad blocker", "広告ブロック", "广告拦截"), if self.fetching { tr!("Downloading…", "取り寄せています…", "正在获取…") } else { tr!("Use uBlock Origin Lite", "uBlock Origin Lite を使う", "使用 uBlock Origin Lite") }, Switch(ad)),
-            row(Id::Extensions, tr!("Open or add extensions", "拡張機能を開く・追加する", "打开或添加扩展程序"), &trf!("{others} installed besides the ad blocker", "広告ブロックのほかに {others} 個入っています", "除广告拦截外已安装 {others} 个"), Button(tr!("Open list", "一覧を開く", "打开列表").into())),
+            row(Id::AdBlock, tr!("Ad blocker", "広告ブロック", "广告拦截"), if self.fetching { tr!("Downloading…", "ダウンロード中…", "正在下载…") } else { tr!("Uses uBlock Origin Lite", "uBlock Origin Lite を使用します", "使用 uBlock Origin Lite") }, Switch(ad)),
+            row(Id::Extensions, tr!("Manage extensions", "拡張機能の管理", "管理扩展程序"), &trf!("{others} installed, not counting the ad blocker", "インストール済み {others} 個（広告ブロックを除く）", "已安装 {others} 个（不含广告拦截）"), Button(tr!("Manage", "管理", "管理").into())),
         ];
-        let used = self.ram.map_or(String::new(), |r| trf!("Using {} MB now", "いまの使用量 {} MB", "当前使用 {} MB", r / 1_048_576));
+        let used = self.ram.map_or(String::new(), |r| trf!("Using {} MB", "現在の使用量 {} MB", "当前使用 {} MB", r / 1_048_576));
         let mut memory = vec![
-            row(Id::Target, tr!("Start releasing unused memory at", "使っていないメモリを返し始める量", "开始释放闲置内存的用量"), tr!("When Kanso uses more than this in total", "Kanso 全体でこの量を超えたら", "当 Kanso 的总用量超过此值时"), step(&TARGETS, m.target_mb, "MB")),
-            row(Id::Limit, tr!("Unload hidden tabs early at", "見ていないタブを早めに片付ける量", "提前清理后台标签页的用量"), tr!("Unloaded tabs reload the next time you view them", "片付けたタブは、次に見るとき読み直す", "被清理的标签页会在下次查看时重新加载"), step(&LIMITS, m.limit_mb, "MB")),
-            row(Id::Suspend, tr!("Suspend hidden tabs after", "裏のタブを休止するまで", "后台标签页休眠前的时间"), tr!("“Never” also turns off early unloading above", "「しない」にすると、上の早めの片付けも止まる", "设为“从不”时，上面的提前清理也会停用"), step(&SUSPENDS, m.suspend_after_sec, tr!("s", "秒", "秒"))),
-            row(Id::Discard, tr!("Unload hidden tabs after", "裏のタブを片付けるまで", "后台标签页清理前的时间"), tr!("Regardless of memory use", "量に関係なく、この時間で片付ける", "与内存用量无关"), step(&DISCARDS, m.discard_after_min, tr!("min", "分", "分钟"))),
+            row(Id::Target, tr!("Start saving memory at", "メモリの節約を始める使用量", "开始节省内存的用量"), tr!("When Kanso uses more than this in total", "Kanso 全体の使用量がこれを超えると、使っていないメモリを解放します", "当 Kanso 的总用量超过此值时，释放闲置内存"), step(&TARGETS, m.target_mb, "MB")),
+            row(Id::Limit, tr!("Unload tabs at", "タブを解放する使用量", "释放标签页的用量"), tr!("Unloaded tabs reload the next time you view them", "解放したタブは、次に表示するときに再読み込みします", "被释放的标签页会在下次查看时重新加载"), step(&LIMITS, m.limit_mb, "MB")),
+            row(Id::Suspend, tr!("Suspend tabs after", "タブを休止するまでの時間", "标签页休眠前的时间"), tr!("“Never” also turns off unloading by memory use", "「しない」にすると、使用量による解放も止まります", "设为“从不”时，按用量释放也会停用"), step(&SUSPENDS, m.suspend_after_sec, tr!("s", "秒", "秒"))),
+            row(Id::Discard, tr!("Unload tabs after", "タブを解放するまでの時間", "标签页释放前的时间"), tr!("Regardless of memory use", "メモリの使用量に関係なく解放します", "与内存用量无关"), step(&DISCARDS, m.discard_after_min, tr!("min", "分", "分钟"))),
         ];
         let host = self.site_name();
         if !host.is_empty() {
             let fixed = site_in(&m.keep, &self.focused().url);
-            let note = if fixed { tr!("Always kept, because it is listed under keep in the settings file", "設定ファイルの keep に入っているため、いつも休止しません", "已写入设置文件的 keep，始终不会休眠") } else { tr!("The site you are viewing", "いま見ているサイト", "当前查看的网站") };
-            memory.push(row(Id::KeepSite, &trf!("Never suspend or unload {host}", "{host} は休止も片付けもしない", "不休眠也不清理 {host}"), note, Switch(fixed || self.keep.contains(&host))));
+            let note = if fixed { tr!("Set under keep in the settings file", "設定ファイルの keep で指定されています", "已在设置文件的 keep 中指定") } else { tr!("This site is never suspended or unloaded", "表示中のサイトを、休止も解放もしません", "当前网站不会休眠或释放") };
+            memory.push(row(Id::KeepSite, &trf!("Keep {host} always active", "{host} を常にアクティブにする", "让 {host} 始终保持活动"), note, Switch(fixed || self.keep.contains(&host))));
         }
-        memory.push(row(Id::FreeNow, tr!("Unload hidden tabs now", "いますぐ裏のタブを片付ける", "立即清理后台标签页"), &used, Button(tr!("Unload", "片付ける", "清理").into())));
+        memory.push(row(Id::FreeNow, tr!("Unload tabs now", "今すぐタブを解放", "立即释放标签页"), &used, Button(tr!("Unload", "解放", "释放").into())));
         let found = match update::state() {
-            update::State::Idle => tr!("Press the button to look for a new version", "押すと、新しい版があるか確かめる", "点击按钮检查新版本").into(),
-            update::State::Checking => tr!("Checking…", "確かめています…", "正在检查…").into(),
-            update::State::Latest => tr!("You have the latest version", "これが最新です", "已是最新版本").into(),
-            update::State::Ready(v) => trf!("{v} is installed. Close all Kanso windows and reopen to use it", "{v} を入れました。Kanso をすべて閉じて開き直すと変わります", "已安装 {v}。关闭所有 Kanso 窗口后重新打开即可使用"),
+            update::State::Idle => tr!("Check for a new version", "新しいバージョンがあるか確認します", "检查是否有新版本").into(),
+            update::State::Checking => tr!("Checking…", "確認中…", "正在检查…").into(),
+            update::State::Latest => tr!("You have the latest version", "最新のバージョンです", "已是最新版本").into(),
+            update::State::Ready(v) => trf!("{v} is installed. Close all Kanso windows and reopen to use it", "{v} をインストールしました。Kanso をすべて閉じて開き直すと更新されます", "已安装 {v}。关闭所有 Kanso 窗口后重新打开即可使用"),
             update::State::Failed(e) => e.into(),
         };
         let rest = vec![
-            row(Id::AutoUpdate, tr!("Update automatically", "新しい版を自動で入れる", "自动更新"), tr!("Updates take effect the next time you open Kanso", "見つけたら入れておき、次に開いたときに変わる", "新版本会在后台安装，下次打开 Kanso 时生效"), Switch(g.auto_update)),
-            row(Id::Update, &format!("Kanso {}", update::VERSION), &found, Button(tr!("Check", "確かめる", "检查").into())),
-            row(Id::News, news::TITLE, tr!("What changed in this version and earlier ones", "この版と、これまでの版で変わったこと", "此版本及以往版本的变化"), Button(tr!("Show", "見る", "查看").into())),
-            row(Id::Setup, tr!("Show the first-run setup again", "最初の設定画面をもう一度出す", "再次显示初始设置画面"), tr!("The next time Kanso starts", "次に Kanso を起動したとき", "下次启动 Kanso 时"), Button(tr!("Show", "出す", "显示").into())),
-            row(Id::Config, tr!("Settings file", "設定ファイル", "设置文件"), tr!("Shortcuts and more. Save it and reopen Kanso to apply", "キー割り当てなど。保存して開き直すと反映", "快捷键等。保存后重新打开 Kanso 生效"), Button(tr!("Open", "開く", "打开").into())),
+            row(Id::AutoUpdate, tr!("Automatic updates", "自動アップデート", "自动更新"), tr!("Updates take effect the next time you open Kanso", "次に Kanso を開いたときに更新されます", "下次打开 Kanso 时生效"), Switch(g.auto_update)),
+            row(Id::Update, &format!("Kanso {}", update::VERSION), &found, Button(tr!("Check", "確認", "检查").into())),
+            row(Id::News, news::TITLE, tr!("What changed in each version", "各バージョンの変更点", "各版本的变化"), Button(tr!("Show", "表示", "查看").into())),
+            row(Id::Setup, tr!("Run setup again", "初期設定をやり直す", "重新进行初始设置"), tr!("Opens the next time Kanso starts", "次に Kanso を起動したときに表示します", "下次启动 Kanso 时显示"), Button(tr!("Run again", "やり直す", "重新设置").into())),
+            row(Id::Config, tr!("Settings file", "設定ファイル", "设置文件"), tr!("Shortcuts and more. Save it and reopen Kanso to apply", "ショートカットキーなど。保存して Kanso を開き直すと反映されます", "快捷键等。保存后重新打开 Kanso 生效"), Button(tr!("Open", "開く", "打开").into())),
         ];
         vec![look, start, safe, ext, memory, rest]
     }
@@ -3852,10 +3852,10 @@ impl App {
             return r;
         }
         let Some((new, skipped)) = vault::parse_csv(&text) else {
-            return tr!("This file cannot be imported.\nChoose a CSV file for passwords or an HTML file for bookmarks.", "取り込める形ではありませんでした。\nパスワードは CSV、ブックマークは HTML で書き出したファイルを選んでください。", "此文件无法导入。\n密码请选择导出的 CSV 文件，书签请选择 HTML 文件。").into();
+            return tr!("This file cannot be imported.\nChoose a CSV file for passwords or an HTML file for bookmarks.", "インポートできないファイルです。\nパスワードは CSV、ブックマークは HTML で書き出したファイルを選んでください。", "此文件无法导入。\n密码请选择导出的 CSV 文件，书签请选择 HTML 文件。").into();
         };
         let Some(mut all) = vault::load(&self.store.dir) else {
-            return tr!("Stopped, because the previously imported passwords could not be read.\nNothing was overwritten.", "前に取り込んだパスワードを読めないため、中止しました。\n上書きはしていません。", "无法读取之前导入的密码，因此已中止。\n没有覆盖任何内容。").into();
+            return tr!("Stopped, because the previously imported passwords could not be read.\nNothing was overwritten.", "前にインポートしたパスワードを読めないため、中止しました。\n上書きはしていません。", "无法读取之前导入的密码，因此已中止。\n没有覆盖任何内容。").into();
         };
         let (added, updated) = vault::merge(&mut all, new);
         if !vault::save(&self.store.dir, &all) {
@@ -3863,7 +3863,7 @@ impl App {
         }
         self.sites = all.into_iter().map(|l| l.site).collect();
         trf!(
-            "Imported passwords into profile “{}”.\nAdded {added}, updated {updated}, unusable rows {skipped}\n\nThe CSV file you chose contains your passwords as plain text.\nWhen you are done, delete it and empty the Recycle Bin.", "プロファイル「{}」にパスワードを取り込みました。\n追加 {added} 件、更新 {updated} 件、使えない行 {skipped} 件\n\n\
+            "Imported passwords into profile “{}”.\nAdded {added}, updated {updated}, unusable rows {skipped}\n\nThe CSV file you chose contains your passwords as plain text.\nWhen you are done, delete it and empty the Recycle Bin.", "プロファイル「{}」にパスワードをインポートしました。\n追加 {added} 件、更新 {updated} 件、使えない行 {skipped} 件\n\n\
              選んだ CSV ファイルには、パスワードがそのまま書かれています。\n用が済んだら削除し、ごみ箱も空にしてください。", "已将密码导入用户配置“{}”。\n新增 {added} 条，更新 {updated} 条，无法使用 {skipped} 行\n\n您选择的 CSV 文件中直接写有密码。\n用完后请删除该文件，并清空回收站。",
             self.profile.name
         )
@@ -3977,7 +3977,7 @@ impl App {
             }
             Setup => {
                 let ok = self.store.set_setup(true);
-                self.say(if ok { tr!("Close all Kanso windows and start again to see the first-run setup", "Kanso をすべて閉じて起動すると、最初の設定画面が出ます", "关闭所有 Kanso 窗口后重新启动，即可看到初始设置画面") } else { tr!("Could not save the setting", "設定を保存できませんでした", "无法保存设置") });
+                self.say(if ok { tr!("Close all Kanso windows and start again to see the first-run setup", "Kanso をすべて閉じて起動すると、初期設定が表示されます", "关闭所有 Kanso 窗口后重新启动，即可看到初始设置画面") } else { tr!("Could not save the setting", "設定を保存できませんでした", "无法保存设置") });
             }
             SearchEngine => {
                 self.show_palette(Mode::Engines, "");
@@ -4047,11 +4047,11 @@ impl App {
                 }
                 if let Some(i) = self.keep.iter().position(|k| *k == host) {
                     self.keep.remove(i);
-                    self.say(&trf!("{host} can be suspended and unloaded again", "{host} を休止・破棄の対象に戻しました", "{host} 已恢复为可休眠、可清理"));
+                    self.say(&trf!("{host} can be suspended and unloaded again", "{host} を休止・解放の対象に戻しました", "{host} 已恢复为可休眠、可释放"));
                 } else if self.kept(&self.focused().url) {
                     self.say(tr!("Always kept by keep in the settings file", "設定ファイルの keep で対象外になっています", "已由设置文件的 keep 排除"));
                 } else {
-                    self.say(&trf!("{host} will not be suspended or unloaded", "{host} は休止も破棄もしません", "{host} 不会被休眠或清理"));
+                    self.say(&trf!("{host} will not be suspended or unloaded", "{host} を常にアクティブにします", "{host} 不会被休眠或释放"));
                     self.keep.push(host);
                 }
                 self.save = true;
@@ -4185,7 +4185,7 @@ impl App {
                     .collect();
                 let n = ids.len();
                 ids.into_iter().for_each(|id| self.discard(id));
-                self.say(&if n == 0 { tr!("No tabs to unload", "片付けられるタブはありません", "没有可清理的标签页").into() } else { trf!("Tabs unloaded: {n}", "{n}個のタブを片付けました", "已清理 {n} 个标签页") });
+                self.say(&if n == 0 { tr!("No tabs to unload", "解放できるタブはありません", "没有可释放的标签页").into() } else { trf!("Tabs unloaded: {n}", "{n}個のタブを解放しました", "已释放 {n} 个标签页") });
             }
             Config => shell_open(&self.store.config_path().to_string_lossy()),
             DevTools => {
@@ -4419,7 +4419,7 @@ impl App {
                 let Some(id) = self.cur(w).and_then(|t| webstore::id_of(&t.url).map(String::from)) else { return };
                 if !self.fetching {
                     self.fetching = true;
-                    self.say(tr!("Downloading the extension", "拡張機能を取り寄せています", "正在获取扩展程序"));
+                    self.say(tr!("Downloading the extension", "拡張機能をダウンロードしています", "正在获取扩展程序"));
                     webstore::fetch(id.clone(), self.ext_root(), format!("{id}{}", now()), self.hwnd, WM_STORE);
                 }
             }
@@ -4963,7 +4963,7 @@ impl App {
                         self.run_jobs();
                     }
                     Err(_) if self.added.iter().any(|a| a.id == webstore::AD_BLOCK) => {}
-                    Err(_) => self.say(tr!("Could not download the ad blocker. Kanso will try again at the next start", "広告ブロックを取り寄せられませんでした。次に起動したときに、もう一度試します", "无法获取广告拦截程序。下次启动时会再试")),
+                    Err(_) => self.say(tr!("Could not download the ad blocker. Kanso will try again at the next start", "広告ブロックをダウンロードできませんでした。次に起動したときに、もう一度試します", "无法获取广告拦截程序。下次启动时会再试")),
                 }
             }
             Ev::ExtRemoved(id, ok) => {
@@ -5484,7 +5484,7 @@ fn pick_folder(hwnd: HWND) -> Option<PathBuf> {
 fn pick_file(hwnd: HWND) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let filter = wide(tr!("Exported files (*.csv, *.html)\0*.csv;*.html;*.htm\0All files\0*.*\0", "書き出したファイル (*.csv, *.html)\0*.csv;*.html;*.htm\0すべてのファイル\0*.*\0", "导出的文件 (*.csv, *.html)\0*.csv;*.html;*.htm\0所有文件\0*.*\0"));
-    let title = wide(tr!("Choose the file to import (CSV for passwords, HTML for bookmarks)", "取り込むファイルを選ぶ（パスワードは CSV、ブックマークは HTML）", "选择要导入的文件（密码为 CSV，书签为 HTML）"));
+    let title = wide(tr!("Choose the file to import (CSV for passwords, HTML for bookmarks)", "インポートするファイルを選ぶ（パスワードは CSV、ブックマークは HTML）", "选择要导入的文件（密码为 CSV，书签为 HTML）"));
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,

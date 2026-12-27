@@ -15,9 +15,9 @@ use windows::core::{HSTRING, PCWSTR, w};
 const CLASS: PCWSTR = w!("KansoSettings");
 
 pub const PAGES: [(&str, Text); 6] = [
-    ("\u{E790}", ["Appearance", "見た目", "外观"]),
-    ("\u{E721}", ["Startup and search", "起動と検索", "启动和搜索"]),
-    ("\u{E72E}", ["Privacy and history", "安全と履歴", "安全和记录"]),
+    ("\u{E790}", ["Appearance", "外観", "外观"]),
+    ("\u{E713}", ["General", "一般", "常规"]),
+    ("\u{E72E}", ["Privacy and security", "プライバシーとセキュリティ", "隐私和安全"]),
     ("\u{EA86}", ["Extensions", "拡張機能", "扩展程序"]),
     ("\u{E950}", ["Memory", "メモリ", "内存"]),
     ("\u{E712}", ["Other", "その他", "其他"]),

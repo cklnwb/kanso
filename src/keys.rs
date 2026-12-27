@@ -26,13 +26,13 @@ actions! {
     Open "open" "Ctrl+L" ["Open a URL or search", "URLを開く・検索する", "打开网址或搜索"]
     Links "links" "Ctrl+G" ["Choose a link on the page", "ページ内のリンクを選ぶ", "选择页面中的链接"]
     TabNew "tab_new" "Ctrl+T" ["Open home", "ホームを開く", "打开主页"]
-    Import "import" "" ["Import passwords and bookmarks", "パスワード・ブックマークを取り込む（インポート）", "导入密码和书签"]
+    Import "import" "" ["Import passwords and bookmarks", "パスワードとブックマークをインポート", "导入密码和书签"]
     Settings "settings" "Ctrl+," ["Open settings", "設定を開く", "打开设置"]
     Themes "themes" "" ["Change theme (colors)", "テーマ（配色）を変える", "更换主题（配色）"]
     Fonts "fonts" "" ["Change font", "フォント（文字の形）を変える", "更换字体"]
     TwoRows "two_rows" "" ["Move the address bar beside or below the tabs", "アドレスバーを1段・2段に切り替える", "切换地址栏为一行或两行"]
     SearchEngine "search_engine" "" ["Choose the search engine", "検索エンジンを選ぶ", "选择搜索引擎"]
-    Setup "setup" "" ["Show the first-run setup at the next start", "最初の設定画面を、次の起動でもう一度出す", "下次启动时再次显示初始设置画面"]
+    Setup "setup" "" ["Show the first-run setup at the next start", "次の起動時に初期設定をやり直す", "下次启动时再次显示初始设置画面"]
     Startup "startup" "" ["Choose what opens at startup", "起動したときに開くものを選ぶ", "选择启动时打开的内容"]
     Extensions "extensions" "Ctrl+Shift+E" ["Open or add extensions", "拡張機能を開く・追加する", "打开或添加扩展程序"]
     AdBlock "ad_block" "" ["Turn the ad blocker on or off", "広告ブロックを入れる・外す", "启用或停用广告拦截"]
@@ -41,7 +41,7 @@ actions! {
     TabNext "tab_next" "Ctrl+Tab" ["Next tab", "次のタブへ", "下一个标签页"]
     TabPrev "tab_prev" "Ctrl+Shift+Tab" ["Previous tab", "前のタブへ", "上一个标签页"]
     Tabs "tabs" "Ctrl+Shift+A" ["Search tabs", "タブを検索する", "搜索标签页"]
-    TabKeep "tab_keep" "" ["Keep this site in memory, or stop keeping it", "このサイトを破棄の対象外にする・戻す", "让此网站不被清理，或恢复"]
+    TabKeep "tab_keep" "" ["Keep this site in memory, or stop keeping it", "このサイトを常にアクティブにする・戻す", "让此网站始终保持活动，或恢复"]
     Tab1 "tab_1" "Ctrl+1" ["Go to tab 1", "タブ1へ", "转到标签页 1"]
     Tab2 "tab_2" "Ctrl+2" ["Go to tab 2", "タブ2へ", "转到标签页 2"]
     Tab3 "tab_3" "Ctrl+3" ["Go to tab 3", "タブ3へ", "转到标签页 3"]
@@ -67,7 +67,7 @@ actions! {
     Reload "reload" "Ctrl+R" ["Reload", "再読み込みする", "重新加载"]
     VideoOnly "video_only" "Ctrl+Shift+Y" ["Switch YouTube video-only view on or off", "YouTubeを動画だけの表示にする・戻す", "切换 YouTube 仅视频显示"]
     BookmarkToggle "bookmark_toggle" "Ctrl+D" ["Add or remove bookmark", "ブックマークに追加・解除する", "添加或移除书签"]
-    BookmarkBar "bookmark_bar" "Ctrl+Shift+B" ["Show or hide the bookmarks toolbar", "ブックマークツールバーを表示する・隠す", "显示或隐藏书签工具栏"]
+    BookmarkBar "bookmark_bar" "Ctrl+Shift+B" ["Show or hide the bookmarks bar", "ブックマークバーの表示・非表示", "显示或隐藏书签栏"]
     BookmarkTree "bookmark_tree" "Ctrl+Shift+O" ["Organize bookmarks in the side list", "ブックマークを右の一覧で整理する・閉じる", "在右侧列表中整理书签"]
     Bookmarks "bookmarks" "" ["Search bookmarks", "ブックマークを検索する", "搜索书签"]
     History "history" "Ctrl+H" ["Search history", "履歴を検索する", "搜索浏览记录"]
@@ -76,11 +76,11 @@ actions! {
     ProfileAsk "profile_ask" "" ["Show or skip the profile picker at startup", "起動時のプロファイル選択画面を出す・出さない", "启动时显示或跳过用户配置选择画面"]
     Profiles "profiles" "Ctrl+Shift+M" ["Switch or create a profile", "プロファイルを切り替える・作る", "切换或新建用户配置"]
     PasswordFill "password_fill" "Ctrl+Shift+L" ["Fill in a saved password", "保存したパスワードを入力する", "填入已保存的密码"]
-    PasswordsClear "passwords_clear" "" ["Delete all imported passwords", "取り込んだパスワードをすべて消す", "删除全部导入的密码"]
+    PasswordsClear "passwords_clear" "" ["Delete all imported passwords", "インポートしたパスワードをすべて削除", "删除全部导入的密码"]
     CopyUrl "copy_url" "Ctrl+Shift+C" ["Copy URL", "URLをコピーする", "复制网址"]
     External "open_external" "" ["Open in the default browser", "既定のブラウザで開く", "用默认浏览器打开"]
     Fullscreen "fullscreen" "F11" ["Toggle full screen", "全画面表示を切り替える", "切换全屏"]
-    FreeMemory "free_memory" "" ["Unload all hidden tabs to free memory", "裏のタブをすべて破棄してRAMを空ける", "清理全部后台标签页以释放内存"]
+    FreeMemory "free_memory" "" ["Unload all hidden tabs to free memory", "表示していないタブをすべて解放", "释放全部未显示的标签页"]
     Config "config" "" ["Open the settings file", "設定ファイルを開く", "打开设置文件"]
     DevTools "devtools" "" ["Open developer tools", "開発者ツールを開く", "打开开发者工具"]
 }
@@ -88,7 +88,7 @@ actions! {
 pub const GROUPS: [(Text, Text, &[Action]); 7] = {
     use Action::*;
     [
-        (["Settings", "設定", "设置"], ["Appearance, search, startup, privacy, memory", "見た目・検索・起動・安全・メモリ", "外观、搜索、启动、安全、内存"], &[Settings]),
+        (["Settings", "設定", "设置"], ["Appearance, search, startup, privacy, memory", "外観・一般・セキュリティ・メモリ", "外观、搜索、启动、安全、内存"], &[Settings]),
         (["Tabs", "タブ", "标签页"], ["Open, close, reopen, search", "開く・閉じる・開き直す・探す", "打开、关闭、重新打开、搜索"], &[TabNew, TabClose, TabReopen, Tabs, TabNext, TabPrev, TabKeep, FreeMemory]),
         (["Page", "ページ", "页面"], ["Reload, downloads, copy URL, full screen", "再読み込み・ダウンロード・URLのコピー・全画面", "重新加载、下载、复制网址、全屏"], &[Open, Back, Forward, Reload, VideoOnly, Links, Downloads, CopyUrl, External, Fullscreen, DevTools]),
         (["Bookmarks and history", "ブックマークと履歴", "书签和浏览记录"], ["Add, organize, search, clear", "追加・一覧・検索・消去", "添加、整理、搜索、清除"], &[BookmarkToggle, BookmarkBar, BookmarkTree, Bookmarks, History, HistoryClear]),
@@ -96,7 +96,7 @@ pub const GROUPS: [(Text, Text, &[Action]); 7] = {
             ["Split view", "画面の分割", "分屏"], ["Show pages side by side", "左右や上下に並べて表示", "左右或上下并排显示"],
             &[SplitRight, SplitDown, PaneClose, FocusLeft, FocusDown, FocusUp, FocusRight, ResizeLeft, ResizeDown, ResizeUp, ResizeRight],
         ),
-        (["Profiles and passwords", "プロファイルとパスワード", "用户配置和密码"], ["Switch, fill in, import", "切り替え・入力・取り込み", "切换、填入、导入"], &[Profiles, PasswordFill, Import, PasswordsClear]),
+        (["Profiles and passwords", "プロファイルとパスワード", "用户配置和密码"], ["Switch, fill in, import", "切り替え・入力・インポート", "切换、填入、导入"], &[Profiles, PasswordFill, Import, PasswordsClear]),
         (["Extensions and ad blocker", "拡張機能と広告ブロック", "扩展程序和广告拦截"], ["Open, add, block ads", "開く・追加する・広告を消す", "打开、添加、拦截广告"], &[Extensions, AdBlock]),
     ]
 };

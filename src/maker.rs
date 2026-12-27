@@ -100,7 +100,7 @@ fn color_of(s: &str) -> Option<[u8; 3]> {
 }
 
 fn title(old: bool) -> &'static str {
-    if old { tr!("Change theme", "テーマを変える", "更改主题") } else { tr!("New theme", "新しいテーマ", "新主题") }
+    if old { tr!("Edit theme", "テーマを編集", "编辑主题") } else { tr!("New theme", "新しいテーマ", "新主题") }
 }
 
 fn hex(c: [u8; 3]) -> String {
@@ -179,7 +179,7 @@ impl Maker {
                 }
                 Spot::Delete => {
                     p.pill(r, plain);
-                    let t = if self.sure { tr!("Click again to delete", "もう一度押すと消えます", "再次点击即删除") } else { tr!("Delete theme", "このテーマを消す", "删除主题") };
+                    let t = if self.sure { tr!("Click again to delete", "もう一度押すと削除します", "再次点击即删除") } else { tr!("Delete theme", "このテーマを削除", "删除主题") };
                     p.text_center(r, t, if self.sure { c.accent } else { c.text });
                 }
             }
@@ -213,7 +213,7 @@ impl Maker {
         if theme::put(Some(&old), None) {
             return Some(Ev::ThemeMade(None));
         }
-        self.error = tr!("Could not delete", "消せませんでした", "无法删除");
+        self.error = tr!("Could not delete", "削除できませんでした", "无法删除");
         None
     }
 }

@@ -59,7 +59,7 @@ impl Mode {
             Mode::Extensions => tr!("Extensions", "拡張機能", "扩展程序"),
             Mode::Downloads => tr!("Downloads", "ダウンロード", "下载"),
             Mode::Rename => tr!("Name", "名前", "名称"),
-            Mode::ConfirmLogins => tr!("Delete all imported passwords? This cannot be undone", "取り込んだパスワードをすべて消しますか？ 元に戻せません", "要删除全部导入的密码吗？此操作无法撤销"),
+            Mode::ConfirmLogins => tr!("Delete all imported passwords? This cannot be undone", "インポートしたパスワードをすべて削除しますか？ 元に戻せません", "要删除全部导入的密码吗？此操作无法撤销"),
             Mode::ConfirmClear => tr!("Clear all browsing history? This cannot be undone", "閲覧履歴の一覧をすべて消しますか？ 元に戻せません", "要清除全部浏览记录吗？此操作无法撤销"),
         }
     }

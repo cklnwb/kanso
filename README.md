@@ -21,9 +21,9 @@ Kanso needs Microsoft WebView2. Windows 11 includes it. If it is missing, for ex
 
 ## First start
 
-The first start asks for the language, theme, search engine, address bar position, bookmarks toolbar, what opens at startup, the profile picker and the ad blocker. Press `Esc` to start without changing anything.
+The first start asks for the language, theme, search engine, address bar position, bookmarks bar, what opens at startup, the profile picker and the ad blocker. Press `Esc` to start without changing anything.
 
-You can change all of it later in Settings. To see the setup again, press Show under Settings > Other, close all Kanso windows and start again.
+You can change all of it later in Settings. To see the setup again, press Run again under Settings > Other, close all Kanso windows and start again.
 
 ## Before you use it
 
@@ -37,7 +37,7 @@ You can change all of it later in Settings. To see the setup again, press Show u
 Kanso looks for a new version on GitHub shortly after it starts and every 6 hours after that. If there is one, it downloads it and replaces `kanso.exe`. The new version is used the next time you open Kanso; it never closes while you are using it.
 
 - After an update, Kanso shows what is new once. To see it again, use Settings > Other > What's New
-- To turn this off, use Settings > Other > Update automatically. Check on the same page looks right away
+- To turn this off, use Settings > Other > Automatic updates. Check on the same page looks right away
 - Only versions that are newer and signed by the author are installed. No information about you is sent
 - The previous version stays in the same folder as `kanso-before-update.exe`. If a new version causes trouble, turn automatic updates off and use that file
 - Updates cannot be installed if `kanso.exe` is in a folder you cannot write to, such as `Program Files`
@@ -46,7 +46,7 @@ Kanso looks for a new version on GitHub shortly after it starts and every 6 hour
 
 From the left, the top row has the home button, back and forward (only when they can be used), the tabs, the address bar and the buttons. The number next to the address bar is the RAM used by all of Kanso. The "…" button opens the menu.
 
-- To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The bookmarks toolbar can be shown with either layout
+- To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The bookmarks bar can be shown with either layout
 - Press the home button or `Ctrl+T` for the home page, then just type to search or enter a URL. It opens in a new tab. Home itself is always there and takes no space among the tabs, and its address bar is in the page instead of the top row
 - Select text on a page and right-click it to search for it in a new tab
 - Drag tabs to reorder them. Close them with the "×", a middle click or `Alt`+click
@@ -56,7 +56,7 @@ From the left, the top row has the home button, back and forward (only when they
 
 ## Default browser
 
-Press Choose under Settings > Startup and search > Default browser. Windows opens its own settings; choose Kanso there. Windows does not let programs change this by themselves. After that, links from other programs open in the Kanso window that is already open, or in the profile picker if none is.
+Press Choose under Settings > General > Default browser. Windows opens its own settings; choose Kanso there. Windows does not let programs change this by themselves. After that, links from other programs open in the Kanso window that is already open, or in the profile picker if none is.
 
 If you delete Kanso, choose another default browser first.
 
@@ -67,7 +67,7 @@ For an `http://` address, Kanso first tries the same site over `https://`. If th
 - `Enter` or Back returns to the previous page. `Ctrl+Enter` or Open anyway continues
 - A site you have opened is not warned about again until Kanso closes. An open lock stays in the address bar. A closed lock means the site is encrypted
 - Your own computer and devices on your network, such as a router, are not warned about
-- To turn the warning off, use Settings > Privacy and history
+- To turn the warning off, use Settings > Privacy and security
 
 ## Palette
 
@@ -92,7 +92,7 @@ Switch with `Ctrl+Shift+M` or the round button at the top right. There is one pr
 - `config.toml` is shared
 - At startup, Kanso asks which profile to open. Click one, or use the number keys, or the arrow keys and `Enter`. `kanso.exe --profile p1` opens a profile directly (the ids are in `%APPDATA%\kanso\profiles.json`)
 - With two or more profiles, each has its own taskbar icon with a colored number
-- To skip the picker, clear the checkbox at the bottom of it. To bring it back, use Settings > Startup and search > Choose a profile at every startup
+- To skip the picker, clear the checkbox at the bottom of it. To bring it back, use Settings > General > Choose a profile on startup
 
 ## Memory
 
@@ -134,7 +134,7 @@ English, 日本語 or 简体中文, under Settings > Appearance. At first Kanso 
 
 Choose Ink, Indigo, Forest, Sakura or White under Settings > Appearance.
 
-- Add a theme makes your own from a background, a text and an accent color. You can change or delete it later. Your themes are kept in `%APPDATA%\kanso\themes.json`
+- Create a theme makes your own from a background, a text and an accent color. You can change or delete it later. Your themes are kept in `%APPDATA%\kanso\themes.json`
 - The theme is saved per profile, so each profile can have its own color
 - With a light theme, sites are told that you prefer light colors. Whether they change is up to the site
 
@@ -148,11 +148,11 @@ Google, Yahoo! JAPAN, Bing, DuckDuckGo, Brave Search or Startpage. To use anothe
 
 ### Many tabs
 
-Under Settings > Appearance > When there are many tabs, choose what happens when the row is full: shrink all tabs together down to icons, keep their full width and scroll with the arrows or the mouse wheel, keep their full width and put the rest in a list, or shrink them and show the name and "×" under the tab you point at.
+Under Settings > Appearance > Tab layout, choose what happens when the row is full: shrink all tabs together down to icons, keep their full width and scroll with the arrows or the mouse wheel, keep their full width and put the rest in a list, or shrink them and show the name and "×" under the tab you point at.
 
 ### Home page
 
-Under Settings > Startup and search, choose the sites it shows: often visited, bookmarks or none. The shortcut list at the bottom right can be turned off. Click a site to open it, always in a new tab.
+Under Settings > General, choose the sites it shows: often visited, bookmarks or none. The shortcut list at the bottom right can be turned off. Click a site to open it, always in a new tab.
 
 ### Startup
 
@@ -202,7 +202,7 @@ Kanso adds uBlock Origin Lite from the Chrome Web Store on the first start. It m
 Saving passwords is experimental.
 
 1. Export from your other browser: passwords as CSV, bookmarks as HTML
-2. Press Choose file under Settings > Privacy and history > Import passwords and bookmarks
+2. Press Choose file under Settings > Privacy and security > Import passwords and bookmarks
 3. Delete the password CSV afterwards, because anyone can read it
 
 On a sign-in page, press `Ctrl+Shift+L` or the key in the address bar to fill in the password. Kanso never fills in or submits by itself.
@@ -264,7 +264,7 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Reload | `Ctrl+R` | `reload` |
 | Switch YouTube video-only view on or off | `Ctrl+Shift+Y` | `video_only` |
 | Add or remove bookmark | `Ctrl+D` | `bookmark_toggle` |
-| Show or hide the bookmarks toolbar | `Ctrl+Shift+B` | `bookmark_bar` |
+| Show or hide the bookmarks bar | `Ctrl+Shift+B` | `bookmark_bar` |
 | Organize bookmarks in the side list | `Ctrl+Shift+O` | `bookmark_tree` |
 | Search bookmarks | None | `bookmarks` |
 | Search history | `Ctrl+H` | `history` |

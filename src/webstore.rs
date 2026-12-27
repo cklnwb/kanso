@@ -61,7 +61,7 @@ fn get(id: &str, root: &Path, key: &str) -> Result<Fetched, String> {
     let got = unsafe { URLDownloadToFileW(None, &HSTRING::from(url), &HSTRING::from(file.as_path()), 0, None) };
     let data = std::fs::read(&file);
     let _ = std::fs::remove_file(&file);
-    let data = got.ok().and(data.ok()).filter(|d| !d.is_empty()).ok_or(tr!("Could not download it. It may no longer be available, or there is no connection", "取り寄せられませんでした。配布が終わっているか、通信できていません", "无法获取。可能已停止提供，或网络无法连接"))?;
+    let data = got.ok().and(data.ok()).filter(|d| !d.is_empty()).ok_or(tr!("Could not download it. It may no longer be available, or there is no connection", "ダウンロードできませんでした。配布が終わっているか、通信できていません", "无法获取。可能已停止提供，或网络无法连接"))?;
     let dir = root.join(key);
     unpack(&data, id, &dir).inspect_err(|_| crate::ext::delete_copy(&dir, root))
 }

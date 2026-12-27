@@ -79,13 +79,13 @@ fn rows(store: &Store, cfg: &Config) -> Vec<Row> {
             Kind::Search, tr!("Search engine", "検索エンジン", "搜索引擎"), &engines.iter().map(|e| e.0).collect::<Vec<_>>(),
             engines.iter().position(|e| e.1 == g.search).unwrap_or(0),
         ),
-        row(Kind::Address, tr!("Address bar", "アドレスバー", "地址栏"), &[tr!("Beside the tabs", "タブの右横", "标签页右侧"), tr!("Below the tabs", "タブの下", "标签页下方")], store.two_rows() as usize),
-        row(Kind::Marks, tr!("Bookmarks toolbar", "ブックマークツールバー", "书签工具栏"), &[tr!("Hide", "隠す", "隐藏"), tr!("Show below the address bar", "アドレスバーの下に出す", "显示在地址栏下方")], store.session().marks as usize),
+        row(Kind::Address, tr!("Address bar", "アドレスバー", "地址栏"), &[tr!("Beside the tabs", "タブの横", "标签页旁边"), tr!("Below the tabs", "タブの下", "标签页下方")], store.two_rows() as usize),
+        row(Kind::Marks, tr!("Bookmarks bar", "ブックマークバー", "书签栏"), &[tr!("Hide", "非表示", "隐藏"), tr!("Show below the address bar", "アドレスバーの下に表示", "显示在地址栏下方")], store.session().marks as usize),
         row(
-            Kind::Startup, tr!("Startup", "起動したとき", "启动时"), &[tr!("Home", "ホームだけ", "仅主页"), tr!("Last tabs and home", "前のタブとホーム", "上次的标签页和主页"), tr!("Last tabs", "前のタブだけ", "仅上次的标签页")],
+            Kind::Startup, tr!("On startup", "起動時に開くページ", "启动时打开的页面"), &[tr!("Home", "ホーム", "主页"), tr!("Last tabs and home", "前回のタブとホーム", "上次的标签页和主页"), tr!("Last tabs", "前回のタブ", "上次的标签页")],
             Startup::ALL.iter().position(|s| s.0 == startup).unwrap_or(0),
         ),
-        row(Kind::AskProfile, tr!("Profile picker", "プロファイルの選択画面", "用户配置选择画面"), &[tr!("At every startup", "起動のたびに出す", "每次启动时显示"), tr!("Don't show", "出さない", "不显示")], !store.ask_profile() as usize),
+        row(Kind::AskProfile, tr!("Profile picker", "プロファイルの選択画面", "用户配置选择画面"), &[tr!("At every startup", "起動時に表示", "每次启动时显示"), tr!("Don't show", "表示しない", "不显示")], !store.ask_profile() as usize),
     ];
     if store.ad_block().is_none() {
         v.push(row(Kind::AdBlock, tr!("Ad blocker", "広告ブロック", "广告拦截"), &[tr!("Use", "使う", "使用"), tr!("Don't use", "使わない", "不使用")], 0));
