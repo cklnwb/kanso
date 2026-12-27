@@ -25,6 +25,10 @@ warn_http = true
 restore = true
 # Install new versions of Kanso automatically
 auto_update = true
+# Sites on the new tab page: "none", "history" (often visited) or "bookmarks"
+new_tab = "none"
+# List keyboard shortcuts on the new tab page
+shortcuts = true
 
 [memory]
 # Above this total (MB), unload hidden pages early and ask the visible page to drop what it does not need (0 = never)
@@ -46,13 +50,13 @@ text = "#E4E4E4"
 accent = "#8AB4F8"
 font = "Yu Gothic UI"
 font_size = 10
-# Size of buttons, tabs and menus: "large", "medium" or "small"
+# Size of menus, lists and the settings window: "large", "medium" or "small"
 size = "medium"
 
 # Change keyboard shortcuts. Use "" to remove one.
 # The command names are listed in README.md.
 [keys]
-# sidebar = "Ctrl+B"
+# two_rows = "Ctrl+B"
 "##;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -67,6 +71,15 @@ pub struct General {
     pub warn_http: bool,
     pub restore: bool,
     pub auto_update: bool,
+    pub new_tab: String,
+    pub shortcuts: bool,
+}
+impl General {
+    pub const NEW_TAB: [&str; 3] = ["none", "history", "bookmarks"];
+
+    pub fn new_tab(&self) -> usize {
+        Self::NEW_TAB.iter().position(|s| *s == self.new_tab).unwrap_or(0)
+    }
 }
 impl Default for General {
     fn default() -> Self {
@@ -79,6 +92,8 @@ impl Default for General {
             warn_http: true,
             restore: true,
             auto_update: true,
+            new_tab: "none".into(),
+            shortcuts: true,
         }
     }
 }
@@ -186,8 +201,6 @@ pub struct Session {
     pub tabs: Vec<SavedTab>,
     pub layout: Option<Node>,
     pub focus: TabId,
-    #[serde(rename = "side_list")]
-    pub sidebar: Option<bool>,
     pub window: Option<[i32; 4]>,
     pub maximized: bool,
     #[serde(default)]
@@ -339,6 +352,14 @@ impl Store {
 
     pub fn set_last_profile(&self, p: &Profile) {
         let _ = write_safely(&self.root.join("last-profile.txt"), p.id.as_bytes());
+    }
+
+    pub fn seen_version(&self) -> Option<String> {
+        fs::read_to_string(self.root.join("version.txt")).ok().map(|s| s.trim().to_string())
+    }
+
+    pub fn set_seen_version(&self, v: &str) {
+        let _ = write_safely(&self.root.join("version.txt"), v.as_bytes());
     }
 
     pub fn all_profiles(&self) -> Vec<Profile> {
@@ -541,6 +562,23 @@ impl Store {
         }
     }
 
+    pub fn frequent(&self, n: usize) -> Vec<(String, String)> {
+        let mut sites: HashMap<String, (u32, u64, String)> = HashMap::new();
+        for (u, v) in self.history.iter().filter(|(u, _)| u.starts_with("http")) {
+            let (Some((scheme, _)), host) = (u.split_once("://"), search::host(u)) else { continue };
+            let root = format!("{scheme}://{host}/");
+            let s = sites.entry(host.to_string()).or_insert((0, 0, String::new()));
+            (s.0, s.1) = (s.0.saturating_add(v.count), s.1.max(v.last));
+            if s.2.is_empty() || scheme == "https" {
+                s.2 = root;
+            }
+        }
+        let mut list: Vec<_> = sites.into_iter().filter(|s| !s.0.is_empty()).collect();
+        list.sort_by(|a, b| (b.1.0, b.1.1, &a.0).cmp(&(a.1.0, a.1.1, &b.0)));
+        list.truncate(n);
+        list.into_iter().map(|(h, s)| (s.2, h.strip_prefix("www.").unwrap_or(&h).to_string())).collect()
+    }
+
     pub fn forget(&mut self, url: &str) {
         if self.history.remove(url).is_some() {
             self.rewrite_history();
@@ -633,6 +671,22 @@ mod tests {
         assert!(s.set_font("UDEV Gothic"));
         let c = s.config().0;
         assert_eq!((c.theme.font.as_str(), c.theme.font_size), ("UDEV Gothic", 14.0));
+    }
+
+    #[test]
+    fn frequent_sites_are_grouped() {
+        let d = std::env::temp_dir().join(format!("kanso-freq-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let mut s = Store::open(d.clone(), "");
+        for u in ["https://b.com/1", "https://www.a.com/x", "http://www.a.com/y", "https://www.a.com/z", "https://b.com/2", "file:///c"] {
+            s.visit(u, "t");
+        }
+        let v = s.frequent(9);
+        assert_eq!(v, [("https://www.a.com/".to_string(), "a.com".to_string()), ("https://b.com/".to_string(), "b.com".to_string())]);
+        assert_eq!(s.frequent(1).len(), 1);
+        s.clear_history();
+        assert!(s.frequent(9).is_empty());
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

@@ -29,9 +29,13 @@ mod maker;
 #[cfg(windows)]
 mod menu;
 #[cfg(windows)]
+mod news;
+#[cfg(windows)]
 mod palette;
 #[cfg(windows)]
 mod picker;
+#[cfg(windows)]
+mod popup;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]

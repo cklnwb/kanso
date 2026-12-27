@@ -79,7 +79,6 @@ actions! {
     PasswordsClear "passwords_clear" "" ["Delete all imported passwords", "取り込んだパスワードをすべて消す", "删除全部导入的密码"]
     CopyUrl "copy_url" "Ctrl+Shift+C" ["Copy URL", "URLをコピーする", "复制网址"]
     External "open_external" "" ["Open in the default browser", "既定のブラウザで開く", "用默认浏览器打开"]
-    Sidebar "sidebar" "" ["Show or hide the vertical tab list", "縦のタブ一覧の表示を切り替える", "显示或隐藏垂直标签页列表"]
     Fullscreen "fullscreen" "F11" ["Toggle full screen", "全画面表示を切り替える", "切换全屏"]
     FreeMemory "free_memory" "" ["Unload all hidden tabs to free memory", "裏のタブをすべて破棄してRAMを空ける", "清理全部后台标签页以释放内存"]
     Config "config" "" ["Open the settings file", "設定ファイルを開く", "打开设置文件"]
@@ -90,7 +89,7 @@ pub const GROUPS: [(Text, Text, &[Action]); 7] = {
     use Action::*;
     [
         (["Settings", "設定", "设置"], ["Appearance, search, startup, privacy, memory", "見た目・検索・起動・安全・メモリ", "外观、搜索、启动、安全、内存"], &[Settings]),
-        (["Tabs", "タブ", "标签页"], ["Open, close, reopen, search", "開く・閉じる・開き直す・探す", "打开、关闭、重新打开、搜索"], &[TabNew, TabClose, TabReopen, Tabs, TabNext, TabPrev, Sidebar, TabKeep, FreeMemory]),
+        (["Tabs", "タブ", "标签页"], ["Open, close, reopen, search", "開く・閉じる・開き直す・探す", "打开、关闭、重新打开、搜索"], &[TabNew, TabClose, TabReopen, Tabs, TabNext, TabPrev, TabKeep, FreeMemory]),
         (["Page", "ページ", "页面"], ["Reload, downloads, copy URL, full screen", "再読み込み・ダウンロード・URLのコピー・全画面", "重新加载、下载、复制网址、全屏"], &[Open, Back, Forward, Reload, VideoOnly, Links, Downloads, CopyUrl, External, Fullscreen, DevTools]),
         (["Bookmarks and history", "ブックマークと履歴", "书签和浏览记录"], ["Add, organize, search, clear", "追加・一覧・検索・消去", "添加、整理、搜索、清除"], &[BookmarkToggle, BookmarkBar, BookmarkTree, Bookmarks, History, HistoryClear]),
         (
@@ -159,6 +158,8 @@ pub fn parse(s: &str) -> Option<Key> {
     (function || mods & (CTRL | ALT) != 0).then_some((mods, vk))
 }
 
+const RETIRED: [&str; 1] = ["sidebar"];
+
 #[derive(Default)]
 pub struct KeyMap {
     map: HashMap<Key, Action>,
@@ -170,7 +171,7 @@ impl KeyMap {
     pub fn new(user: &BTreeMap<String, String>) -> Self {
         let mut km = KeyMap::default();
         for id in user.keys() {
-            if !Action::ALL.iter().any(|a| a.id() == id) {
+            if !RETIRED.contains(&id.as_str()) && !Action::ALL.iter().any(|a| a.id() == id) {
                 km.errors.push(trf!("[keys] There is no command named {id}", "[keys] {id} という操作はありません", "[keys] 没有名为 {id} 的操作"));
             }
         }
@@ -237,13 +238,14 @@ mod tests {
     fn user_keys_win() {
         let mut u = BTreeMap::new();
         u.insert("links".into(), "Ctrl+K".into());
-        u.insert("sidebar".into(), "".into());
+        u.insert("sidebar".into(), "Ctrl+B".into());
+        u.insert("history".into(), "".into());
         u.insert("nope".into(), "Ctrl+Q".into());
         u.insert("reload".into(), "a".into());
         let km = KeyMap::new(&u);
         assert_eq!(km.get((CTRL, b'K' as u16)), Some(Action::Links));
         assert_eq!(km.name(Action::Palette), "");
-        assert_eq!(km.name(Action::Sidebar), "");
+        assert_eq!(km.name(Action::History), "");
         assert_eq!(km.errors.len(), 2);
     }
 }

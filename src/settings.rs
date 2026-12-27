@@ -1,10 +1,10 @@
 use crate::app::{Ev, post_from};
 use crate::lang::{Text, pick};
 use crate::layout::Rc4;
+use crate::popup::{self, client};
 use crate::ui::{Colors, Font, Painter, cref, paint, text_width};
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -34,11 +34,12 @@ pub enum Id {
     Size,
     Address,
     Marks,
-    SideList,
     Dark,
     Browser,
     Search,
     Startup,
+    NewTab,
+    Shortcuts,
     AskProfile,
     WarnHttp,
     SavePasswords,
@@ -56,6 +57,7 @@ pub enum Id {
     AutoUpdate,
     Update,
     Setup,
+    News,
     Config,
 }
 
@@ -106,7 +108,6 @@ pub fn next(list: &[u64], now: u64, dir: i32) -> Option<u64> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
     Page(usize),
-    Close,
     Row(usize, Change),
 }
 
@@ -252,15 +253,7 @@ impl Settings {
         Rc4 { x: f.cw, y: head(f) + 2 * f.lh + i as i32 * (h + f.lh / 8), w: side(f) - 2 * f.cw, h }
     }
 
-    fn close_rect(&self, all: Rc4) -> Rc4 {
-        let d = self.font.lh * 3 / 2;
-        Rc4 { x: all.w - d - self.font.cw, y: (head(&self.font) - d) / 2, w: d, h: d }
-    }
-
     fn at(&self, all: Rc4, x: i32, y: i32) -> Option<Spot> {
-        if self.close_rect(all).contains(x, y) {
-            return Some(Spot::Close);
-        }
         if let Some(i) = (0..PAGES.len()).find(|i| self.page_rect(*i).contains(x, y)) {
             return Some(Spot::Page(i));
         }
@@ -401,8 +394,6 @@ impl Settings {
         let q = self.field_rect();
         p.pill(q, c.well);
         p.glyph(Rc4 { x: q.x + cw, w: lh, ..q }, "\u{E721}", c.dim, true);
-        let q = self.close_rect(all);
-        p.glyph(q, "\u{E8BB}", if self.hot == Some(Spot::Close) { c.text } else { c.dim }, true);
         let last = Rc4 { y: view.y + view.h, h: foot(f), ..view };
         if self.notice.is_empty() {
             p.text(last, tr!("↑↓ item   ←→ change   Tab next section   Esc close", "↑↓ 項目   ←→ 変える   Tab 次の分類   Esc 閉じる", "↑↓ 项目   ←→ 更改   Tab 下一分类   Esc 关闭"), c.dim);
@@ -423,20 +414,12 @@ impl Settings {
         let inner = w - side(f) - 7 * f.cw;
         let tall = self.pages.iter().map(|p| places(f, &p.iter().collect::<Vec<_>>(), 0, inner).1).max().unwrap_or(0);
         let h = head(f) + foot(f) + tall;
+        let m = popup::screen(self.owner);
+        popup::place(self.hwnd, self.owner, w.min(m.right - m.left), h.min((m.bottom - m.top) * 9 / 10));
+        popup::border(self.hwnd, self.colors);
         unsafe {
-            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(MonitorFromWindow(self.owner, MONITOR_DEFAULTTONEAREST), &mut mi);
-            let m = mi.rcWork;
-            let mut o = RECT::default();
-            let _ = GetWindowRect(self.owner, &mut o);
-            let (w, h) = (w.min(m.right - m.left), h.min((m.bottom - m.top) * 9 / 10));
-            let x = ((o.left + o.right - w) / 2).min(m.right - w).max(m.left);
-            let y = ((o.top + o.bottom - h) / 2).min(m.bottom - h).max(m.top);
-            let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             let (q, e) = (self.field_rect(), FIELD.get().hwnd);
             let _ = SetWindowPos(e, None, q.x + f.cw + f.lh + f.cw / 2, q.y + (q.h - f.th) / 2, q.w - f.lh - 5 * f.cw / 2, f.th, SWP_NOZORDER | SWP_NOACTIVATE);
-            let line = cref(self.colors.line).0;
-            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_BORDER_COLOR, &line as *const _ as *const _, 4);
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
@@ -534,20 +517,7 @@ pub fn open(owner: HWND, pages: Vec<Vec<Row>>, colors: Colors, font: Font, size:
     close();
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return };
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(wndproc),
-            hInstance: inst.into(),
-            lpszClassName: CLASS,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            ..Default::default()
-        };
-        RegisterClassW(&wc);
-        let Ok(hwnd) = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, &HSTRING::from(tr!("Kanso Settings", "Kanso の設定", "Kanso 设置")), WS_POPUP | WS_CLIPCHILDREN, 0, 0, 10, 10, Some(owner), None, Some(inst.into()), None)
-        else {
-            return;
-        };
-        let v = DWMWCP_ROUND.0;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &v as *const _ as *const _, 4);
+        let Some(hwnd) = popup::make(owner, CLASS, wndproc, title()) else { return };
         let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
         let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 10, 10, Some(hwnd), None, Some(inst.into()), None) else {
             let _ = DestroyWindow(hwnd);
@@ -601,14 +571,6 @@ pub fn close() {
     }
 }
 
-fn client(hwnd: HWND) -> Rc4 {
-    let mut r = RECT::default();
-    unsafe {
-        let _ = GetClientRect(hwnd, &mut r);
-    }
-    Rc4 { x: 0, y: 0, w: r.right, h: r.bottom }
-}
-
 unsafe extern "system" fn wndproc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if m == WM_CTLCOLOREDIT {
@@ -653,7 +615,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                 }
                 WM_LBUTTONUP => match s.at(all, x, y) {
-                    Some(Spot::Close) => send = Some(Ev::SettingsClose),
                     Some(Spot::Page(i)) => {
                         s.keys = false;
                         empty = !s.query.is_empty();

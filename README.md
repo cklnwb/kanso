@@ -4,7 +4,7 @@ A simple, keyboard-friendly browser for Windows. Pages are drawn by WebView2 (Ch
 
 ![Kanso](docs/screenshot.png)
 
-> This is an early version (v0.2) made by one person. Keep a browser you trust for important things.
+> This is an early version (v0.3) made by one person. Keep a browser you trust for important things.
 
 - Program: `kanso.exe` (a single file)
 - Settings, bookmarks, history and last tabs: `%APPDATA%\kanso`
@@ -36,6 +36,7 @@ You can change all of it later in Settings. To see the setup again, press Show u
 
 Kanso looks for a new version on GitHub shortly after it starts and every 6 hours after that. If there is one, it downloads it and replaces `kanso.exe`. The new version is used the next time you open Kanso; it never closes while you are using it.
 
+- After an update, Kanso shows what is new once. To see it again, use Settings > Other > What's New
 - To turn this off, use Settings > Other > Update automatically. Check on the same page looks right away
 - Only versions that are newer and signed by the author are installed. No information about you is sent
 - The previous version stays in the same folder as `kanso-before-update.exe`. If a new version causes trouble, turn automatic updates off and use that file
@@ -141,11 +142,15 @@ Font under Settings > Appearance opens a list. `↑` `↓` show each font right 
 
 ### Interface size
 
-Large, Medium or Small under Settings > Appearance. It changes the tabs, buttons, menus and the Settings window. Text size can be changed separately.
+Large, Medium or Small under Settings > Appearance. It changes the menus, the palette, the bookmark list, the start page and the Settings window. The tab bar, address bar and bookmarks toolbar stay the same size. Text size can be changed separately.
 
 ### Search engine
 
 Google, Yahoo! JAPAN, Bing, DuckDuckGo, Brave Search or Startpage. To use another one, write its address in `config.toml` as `search`, with `%s` where the words go, and reopen Kanso.
+
+### New tab page
+
+Under Settings > Startup and search, choose the sites it shows: often visited, bookmarks or none. The shortcut list at the bottom right can be turned off. Click a site to open it, or `Ctrl`+click or middle-click for a new tab.
 
 ### Startup
 
@@ -269,7 +274,6 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Delete all imported passwords | None | `passwords_clear` |
 | Copy URL | `Ctrl+Shift+C` | `copy_url` |
 | Open in the default browser | None | `open_external` |
-| Show or hide the vertical tab list | None | `sidebar` |
 | Toggle full screen | `F11` | `fullscreen` |
 | Unload all hidden tabs to free memory | None | `free_memory` |
 | Open the settings file | None | `config` |

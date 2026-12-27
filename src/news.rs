@@ -1,0 +1,198 @@
+use crate::lang::{self, Text};
+use crate::layout::Rc4;
+use crate::popup::{self, client, wrap};
+use crate::ui::{Colors, Font, Painter, paint, text_width};
+use crate::update::number;
+use std::cell::{Cell, RefCell};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+const CLASS: PCWSTR = w!("KansoNews");
+pub const TITLE: &str = "What's New";
+
+pub type Note = (&'static str, &'static [Text]);
+
+pub const NOTES: &[Note] = &[
+    ("0.3.0", &[
+        ["After an update, Kanso shows what is new. You can see it again under Settings > Other", "新しい版になったとき、何が変わったかを表示します。設定の「その他」からいつでも見直せます", "更新后会显示新增内容。可随时在“设置 > 其他”中再次查看"],
+        ["Changing the interface size no longer changes the tab bar, address bar and bookmarks toolbar", "画面の大きさを変えても、タブバー・アドレスバー・ブックマークツールバーの大きさは変わらなくなりました", "更改界面大小时，标签栏、地址栏和书签工具栏的大小不再改变"],
+        ["Choose what a new tab shows: often visited sites, bookmarks or nothing. Shortcuts are now larger, at the bottom right", "新しいタブに出すものを選べます（よく見るサイト・ブックマーク・なし）。ショートカット一覧は右下に大きく出ます", "可选择新标签页显示的内容：经常访问的网站、书签或无。快捷键列表移到右下角并放大"],
+        ["Settings, the theme editor and questions open as popups over Kanso. Esc closes them", "設定・テーマ作り・確認は、Kanso の画面に重ねて出ます。Esc で閉じます", "设置、主题编辑和确认会以弹出层显示在 Kanso 上，按 Esc 关闭"],
+        ["The “…” menu is smaller", "「…」のメニューを小さくしました", "“…”菜单变小了"],
+        ["The vertical tab list has been removed. Use the tabs at the top, or search them from the palette", "縦のタブ一覧をなくしました。上のタブか、パレットのタブ検索を使ってください", "已移除垂直标签页列表。请使用顶部标签页，或在面板中搜索标签页"],
+    ]),
+    ("0.2.0", &[
+        ["Kanso updates itself. You can turn this off in Settings", "新しい版が自動で入ります。設定で止めることもできます", "Kanso 会自动更新，可在设置中关闭"],
+        ["English, Japanese and Simplified Chinese", "英語、日本語、中国語（簡体字）から選べます", "支持英语、日语和简体中文"],
+        ["The “…” button opens a menu, and Settings has a search box", "「…」でメニューが開きます。設定の画面では検索ができます", "“…”按钮可打开菜单，设置中新增搜索框"],
+        ["Make your own themes, and choose a large, medium or small interface", "自分のテーマを作れます。画面の大きさは大・中・小から選べます", "可自制主题，并选择大、中、小三种界面大小"],
+        ["A “+” button for new tabs, and a setting to make Kanso the default browser", "新しいタブを開く「+」ボタンと、既定のブラウザにする設定を追加しました", "新增打开标签页的“+”按钮和设为默认浏览器的选项"],
+    ]),
+];
+
+pub fn since(seen: Option<&str>) -> &'static [Note] {
+    let old = seen.and_then(number);
+    let n = NOTES.iter().take_while(|n| old.is_none_or(|o| number(n.0) > Some(o))).count();
+    &NOTES[..n]
+}
+
+struct Line {
+    text: String,
+    y: i32,
+    head: bool,
+    dot: bool,
+}
+
+struct News {
+    hwnd: HWND,
+    lines: Vec<Line>,
+    colors: Colors,
+    font: Font,
+    hot: bool,
+}
+
+thread_local! {
+    static S: RefCell<Option<News>> = const { RefCell::new(None) };
+    static WINDOW: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+fn build(f: &Font, width: i32, notes: &[Note]) -> (Vec<Line>, i32) {
+    let room = width - 8 * f.cw;
+    let step = f.lh * 5 / 4;
+    let mut y = f.lh * 3;
+    let mut v = vec![];
+    for (version, items) in notes {
+        v.push(Line { text: format!("Kanso {version}"), y, head: true, dot: false });
+        y += f.lh * 7 / 4;
+        for t in *items {
+            for (i, text) in wrap(lang::pick(*t), |s| text_width(f, s) <= room).into_iter().enumerate() {
+                v.push(Line { text, y, head: false, dot: i == 0 });
+                y += step;
+            }
+            y += f.lh / 3;
+        }
+        y += f.lh * 2 / 3;
+    }
+    (v, y + f.lh * 7 / 2)
+}
+
+fn button(f: &Font, all: Rc4) -> Rc4 {
+    let w = 24 * f.cw;
+    Rc4 { x: (all.w - w) / 2, y: all.h - f.lh * 3, w, h: f.lh * 2 }
+}
+
+impl News {
+    fn at(&self, lp: LPARAM) -> bool {
+        button(&self.font, client(self.hwnd)).contains(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32)
+    }
+
+    fn draw(&self, p: &Painter, all: Rc4) {
+        let (c, f) = (self.colors, &self.font);
+        p.fill(all, c.panel);
+        p.text(Rc4 { x: 3 * f.cw, y: f.lh, w: all.w - 5 * f.cw, h: f.lh }, TITLE, c.text);
+        for l in &self.lines {
+            let r = Rc4 { x: 3 * f.cw, y: l.y, w: all.w - 5 * f.cw, h: f.lh };
+            if l.head {
+                p.text(r, &l.text, c.accent);
+                continue;
+            }
+            if l.dot {
+                p.text(r, "・", c.dim);
+            }
+            p.text(Rc4 { x: r.x + 2 * f.cw, w: r.w - 2 * f.cw, ..r }, &l.text, c.text);
+        }
+        let b = button(f, all);
+        if self.hot {
+            p.pill(Rc4 { x: b.x - 2, y: b.y - 2, w: b.w + 4, h: b.h + 4 }, c.text);
+        }
+        p.pill(b, c.accent);
+        p.text_center(b, tr!("Close (Esc)", "閉じる（Esc）", "关闭（Esc）"), popup::on(c.accent));
+    }
+}
+
+pub fn open(owner: HWND, mut notes: &'static [Note], colors: Colors, font: Font) {
+    close();
+    if notes.is_empty() {
+        return;
+    }
+    let Some(hwnd) = popup::make(owner, CLASS, wndproc, TITLE) else { return };
+    let m = popup::screen(owner);
+    let w = (96 * font.cw).min((m.right - m.left) * 9 / 10);
+    let (mut lines, mut h) = build(&font, w, notes);
+    while h > (m.bottom - m.top) * 8 / 10 && notes.len() > 1 {
+        notes = &notes[..notes.len() - 1];
+        (lines, h) = build(&font, w, notes);
+    }
+    popup::place(hwnd, owner, w, h);
+    popup::border(hwnd, colors);
+    S.set(Some(News { hwnd, lines, colors, font, hot: false }));
+    WINDOW.set(hwnd);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+}
+
+pub fn close() {
+    let h = WINDOW.replace(HWND::default());
+    if !h.is_invalid() {
+        unsafe {
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let mut done = m == WM_CLOSE || m == WM_KEYDOWN && VIRTUAL_KEY(wp.0 as u16) == VK_ESCAPE;
+        let r = S.with(|c| {
+            let mut c = c.try_borrow_mut().ok()?;
+            let s = c.as_mut().filter(|s| s.hwnd == hwnd)?;
+            match m {
+                WM_PAINT => paint(hwnd, &s.font, s.colors, |p, all| s.draw(p, all)),
+                WM_ERASEBKGND => return Some(LRESULT(1)),
+                WM_MOUSEMOVE => {
+                    let hot = s.at(lp);
+                    if std::mem::replace(&mut s.hot, hot) != hot {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                WM_LBUTTONUP => done = s.at(lp),
+                _ => return None,
+            }
+            Some(LRESULT(0))
+        });
+        if done {
+            close();
+            return LRESULT(0);
+        }
+        if m == WM_DESTROY {
+            if WINDOW.get() == hwnd {
+                WINDOW.set(HWND::default());
+            }
+            let _old = S.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.take_if(|s| s.hwnd == hwnd)));
+        }
+        r.unwrap_or_else(|| DefWindowProcW(hwnd, m, wp, lp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_version_has_notes() {
+        assert_eq!(NOTES[0].0, crate::update::VERSION);
+        assert!(NOTES.windows(2).all(|n| number(n[0].0) > number(n[1].0)));
+        assert!(NOTES.iter().all(|n| !n.1.is_empty() && n.1.iter().flatten().all(|t| !t.is_empty())));
+    }
+
+    #[test]
+    fn only_unseen_versions_are_shown() {
+        assert_eq!(since(None).len(), NOTES.len());
+        assert_eq!(since(Some("0.2.0")).last().map(|n| n.0), Some("0.3.0"));
+        assert!(since(Some(crate::update::VERSION)).is_empty() && since(Some("99.0.0")).is_empty());
+    }
+}

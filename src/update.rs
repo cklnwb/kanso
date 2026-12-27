@@ -92,7 +92,7 @@ struct Notice {
     sig: String,
 }
 
-fn number(v: &str) -> Option<[u32; 3]> {
+pub fn number(v: &str) -> Option<[u32; 3]> {
     let mut p = v.split('.').map(|s| s.parse().ok());
     let n = [p.next()??, p.next()??, p.next()??];
     p.next().is_none().then_some(n)

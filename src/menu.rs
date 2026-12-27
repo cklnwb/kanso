@@ -223,7 +223,7 @@ fn work_area(p: POINT) -> RECT {
 }
 
 fn row_height(f: &Font, items: &[Item], room: i32) -> i32 {
-    let full = f.lh * 3 / 2;
+    let full = f.lh * 5 / 4;
     let n = items.iter().filter(|i| i.stop()).count().max(1) as i32;
     let over = height(f, items, full) - room;
     if over > 0 { (full - (over + n - 1) / n).max(f.th) } else { full }
@@ -448,7 +448,7 @@ mod tests {
     fn fits_small_screens() {
         let f = Font::new(&crate::store::Theme::default(), 96);
         let items: Vec<_> = (0..16).map(|i| if i % 5 == 4 { Item::line() } else { Item::new("", "a", "Ctrl+T", Kind::Do(Pick::Print)) }).collect();
-        let full = height(&f, &items, f.lh * 3 / 2);
+        let full = height(&f, &items, f.lh * 5 / 4);
         for room in [full * 2, full, full * 4 / 5] {
             let row = row_height(&f, &items, room);
             assert!(height(&f, &items, row) <= room && row >= f.th);

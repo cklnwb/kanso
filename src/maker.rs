@@ -1,5 +1,6 @@
-use crate::app::{Ev, color_frame, post_from};
+use crate::app::{Ev, post_from};
 use crate::layout::Rc4;
+use crate::popup;
 use crate::store::parse_color;
 use crate::theme::{self, Own};
 use crate::ui::{Colors, Font, Painter, cref, paint, text_width, wide};
@@ -11,7 +12,7 @@ use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::Controls::EM_SETLIMITTEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{PCWSTR, w};
 
 const CLASS: PCWSTR = w!("KansoMaker");
 const NAME_MAX: usize = 24;
@@ -64,7 +65,7 @@ fn places(f: &Font, width: i32, delete: bool) -> Places {
     let (cw, lh) = (f.cw, f.lh);
     let (x, right) = (3 * cw, width - 3 * cw);
     let (h, step) = (lh * 7 / 4, lh * 9 / 4);
-    let at = |i: i32| lh * 3 / 2 + i * step;
+    let at = |i: i32| lh * 3 + i * step;
     let left = x + 18 * cw;
     let mut spots = vec![];
     let labels = [0, 1, 2, 3].map(|i| Rc4 { x, y: at(i), w: 17 * cw, h });
@@ -78,7 +79,7 @@ fn places(f: &Font, width: i32, delete: bool) -> Places {
     let preview = Rc4 { x, y: at(4) + lh / 2, w: right - x, h: lh * 6 };
     let note = Rc4 { x, y: preview.y + preview.h + lh / 2, w: right - x, h: lh * 3 / 2 };
     let y = note.y + note.h + lh / 2;
-    let w = 14 * cw;
+    let w = 18 * cw;
     let button = |n: i32| Rc4 { x: right - w * n - cw * (n - 1), y, w, h: lh * 2 };
     spots.push((Spot::Save, button(1)));
     spots.push((Spot::Cancel, button(2)));
@@ -98,16 +99,16 @@ fn color_of(s: &str) -> Option<[u8; 3]> {
     parse_color(&format!("#{}", s.trim().trim_start_matches('#')))
 }
 
+fn title(old: bool) -> &'static str {
+    if old { tr!("Change theme", "テーマを変える", "更改主题") } else { tr!("New theme", "新しいテーマ", "新主题") }
+}
+
 fn hex(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
 fn width(hwnd: HWND) -> i32 {
-    let mut r = RECT::default();
-    unsafe {
-        let _ = GetClientRect(hwnd, &mut r);
-    }
-    r.right
+    popup::client(hwnd).w
 }
 
 impl Maker {
@@ -128,7 +129,9 @@ impl Maker {
 
     fn draw(&self, p: &Painter, all: Rc4) {
         let (c, cw, lh) = (self.colors, self.font.cw, self.font.lh);
-        let on = |c: [u8; 3]| if c.iter().map(|v| *v as u32).sum::<u32>() > 420 { [0x10; 3] } else { [0xFF; 3] };
+        let on = popup::on;
+        p.fill(all, c.panel);
+        p.text(Rc4 { x: 3 * cw, y: lh, w: all.w - 6 * cw, h: lh }, title(self.old.is_some()), c.text);
         let a = places(&self.font, all.w, self.old.is_some());
         let names = [tr!("Name", "名前", "名称"), tr!("Background", "背景", "背景"), tr!("Text", "文字", "文字"), tr!("Accent", "差し色", "强调色")];
         for (n, r) in names.iter().zip(a.labels) {
@@ -168,11 +171,11 @@ impl Maker {
                 }
                 Spot::Save => {
                     p.pill(r, c.accent);
-                    p.text_center(r, tr!("Save", "保存", "保存"), on(c.accent));
+                    p.text_center(r, tr!("Save (Enter)", "保存（Enter）", "保存（Enter）"), on(c.accent));
                 }
                 Spot::Cancel => {
                     p.pill(r, plain);
-                    p.text_center(r, tr!("Cancel", "やめる", "取消"), c.text);
+                    p.text_center(r, tr!("Cancel (Esc)", "やめる（Esc）", "取消（Esc）"), c.text);
                 }
                 Spot::Delete => {
                     p.pill(r, plain);
@@ -215,31 +218,16 @@ impl Maker {
     }
 }
 
-pub fn open(owner: HWND, old: Option<String>, start: Colors, look: Colors, dark: bool, font: Font) {
+pub fn open(owner: HWND, old: Option<String>, start: Colors, look: Colors, font: Font) {
     close();
     unsafe {
         let Ok(inst) = GetModuleHandleW(None) else { return };
         let inst: HINSTANCE = inst.into();
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(wndproc),
-            hInstance: inst,
-            lpszClassName: CLASS,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            ..Default::default()
-        };
-        RegisterClassW(&wc);
-        let title = if old.is_some() { tr!("Change theme", "テーマを変える", "更改主题") } else { tr!("New theme", "新しいテーマ", "新主题") };
-        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        let mut o = RECT::default();
-        let _ = GetWindowRect(owner, &mut o);
-        let Ok(hwnd) = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, &HSTRING::from(title), style, o.left, o.top, 10, 10, Some(owner), None, Some(inst), None) else { return };
+        let Some(hwnd) = popup::make(owner, CLASS, wndproc, title(old.is_some())) else { return };
         let cw = font.cw;
         let w = (70 * cw).max(text_width(&font, tr!("Write colors as # and six digits, for example #1F1F1F", "色は #1F1F1F のように、# と6桁で書いてください", "颜色请写成 # 加六位，例如 #1F1F1F")) + 8 * cw);
         let a = places(&font, w, old.is_some());
-        let mut r = RECT { left: 0, top: 0, right: w, bottom: a.height };
-        let _ = windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, style, false, WINDOW_EX_STYLE(0), windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96));
-        let (fw, fh) = (r.right - r.left, r.bottom - r.top);
-        let _ = SetWindowPos(hwnd, None, (o.left + o.right - fw) / 2, (o.top + o.bottom - fh) / 2, fw, fh, SWP_NOZORDER | SWP_NOACTIVATE);
+        popup::place(hwnd, owner, w, a.height);
         let texts = [old.clone().unwrap_or_default(), hex(start.bg), hex(start.text), hex(start.accent)];
         let mut edits = [HWND::default(); 4];
         for (i, (r, t)) in a.fields.iter().zip(&texts).enumerate() {
@@ -256,13 +244,24 @@ pub fn open(owner: HWND, old: Option<String>, start: Colors, look: Colors, dark:
             SendMessageW(e, EM_SETLIMITTEXT, Some(WPARAM(if i == 0 { NAME_MAX } else { 7 })), None);
             edits[i] = e;
         }
-        color_frame(hwnd, look, dark);
+        popup::border(hwnd, look);
         S.set(Some(Maker {
             hwnd, old, edits, shown: [start.bg, start.text, start.accent], colors: look, font, brush: CreateSolidBrush(cref(look.well)), error: "", sure: false, hot: None,
         }));
         WINDOW.set(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetFocus(Some(edits[0]));
+    }
+}
+
+pub fn follow(owner: HWND) {
+    let h = WINDOW.get();
+    if !h.is_invalid() && unsafe { GetWindow(h, GW_OWNER) }.ok() == Some(owner) {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(h, &mut r);
+        }
+        popup::place(h, owner, r.right - r.left, r.bottom - r.top);
     }
 }
 

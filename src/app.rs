@@ -8,6 +8,7 @@ use crate::layout::{Axis, Node, Rc4, Side, TabId, tab_widths};
 use crate::picker;
 use crate::settings;
 use crate::setup;
+use crate::popup;
 use crate::palette::{Item, Link, Mode, Move, Palette, Source, TabInfo, What};
 use crate::search;
 use crate::store::{Config, Profile, mix, SavedTab, Session, Startup, Store, now, read_json, site_in, write_safely};
@@ -19,6 +20,7 @@ use crate::taskbar;
 use crate::browser;
 use crate::maker;
 use crate::menu;
+use crate::news;
 use crate::theme;
 use crate::update;
 use crate::vault;
@@ -121,6 +123,7 @@ pub enum Ev {
     AdBlockReady(Result<webstore::Fetched, String>),
     OpenExternal(String),
     Setting(settings::Id, settings::Change),
+    News(Option<String>),
     SettingsClose,
     ThemeMade(Option<String>),
     Menu(menu::Pick),
@@ -277,6 +280,7 @@ fn enter(apps: &mut [App], i: usize) {
         a.renaming.clear();
         (a.grab, a.band) = (None, None);
         a.clamp_books();
+        a.load_sites();
     }
 }
 
@@ -337,11 +341,15 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
 
 fn share(apps: &mut [App], i: usize, env: bool) {
     let a = &apps[i];
+    let page = (a.cfg.general.new_tab.clone(), a.cfg.general.shortcuts);
     let (theme, font, two, marks, trying) = (a.theme.clone(), (a.font_name.clone(), a.font_size, a.ui_size), a.two_rows, a.marks, a.trying || a.trying_font);
     for j in (0..apps.len()).filter(|j| *j != i) {
+        let g = &mut apps[j].cfg.general;
+        let paged = (&g.new_tab, g.shortcuts) != (&page.0, page.1);
+        (g.new_tab, g.shortcuts) = page.clone();
         let b = &apps[j];
         let (t, f, rows) = (!trying && b.theme != theme, !trying && (&b.font_name, b.font_size, b.ui_size) != (&font.0, font.1, font.2), b.two_rows != two || b.marks != marks);
-        if !(t || f || rows || env) {
+        if !(t || f || rows || env || paged) {
             b.redraw();
             continue;
         }
@@ -356,6 +364,9 @@ fn share(apps: &mut [App], i: usize, env: bool) {
             b.apply_font(&font.0);
         }
         (b.two_rows, b.marks) = (two, marks);
+        if paged {
+            b.load_sites();
+        }
         b.arrange();
     }
 }
@@ -595,6 +606,7 @@ const GIVE_GAP_MAX: u64 = 900;
 const GIVE_IDLE: u32 = 3000;
 const SETTLE: u64 = 8;
 const AWAY_DISCARD: u64 = 120;
+const SITES: usize = 8;
 const COVER_TIMER: usize = 3;
 const LOAD_TIMER: usize = 4;
 const LOAD_GIVE: u32 = 1000;
@@ -697,6 +709,7 @@ enum Hit {
     Max,
     Close,
     Warn(TabId, bool),
+    Site(TabId, usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -729,6 +742,7 @@ struct App {
     two_rows: bool,
     pins: Vec<(String, Option<Icon>)>,
     font: Font,
+    bar: Font,
     pal_font: Font,
     env_state: Env,
     env: Option<ICoreWebView2Environment>,
@@ -736,7 +750,6 @@ struct App {
     clock: u64,
     layout: Node,
     focus: TabId,
-    sidebar: bool,
     books: bool,
     books_w: Option<f32>,
     marks: bool,
@@ -747,7 +760,6 @@ struct App {
     band: Option<Band>,
     book_sel: Vec<Vec<usize>>,
     renaming: Vec<usize>,
-    scroll: usize,
     keep: Vec<String>,
     closed: Vec<(String, String)>,
     pal: Palette,
@@ -785,6 +797,7 @@ struct App {
     ui_size: usize,
     marked: bool,
     book_rev: u32,
+    tiles: Vec<(String, String)>,
     saved: Vec<(isize, Session)>,
     tear: Option<(TabId, POINT)>,
     grip: Option<(i32, i32)>,
@@ -797,6 +810,7 @@ pub fn run() {
     unsafe {
         lang::choose("");
         let mut args: VecDeque<String> = std::env::args().skip(1).collect();
+        let new = !data_dir("APPDATA").join("config.toml").exists();
         let mut picked = None;
         if args.front().is_some_and(|a| a == "--profile") {
             args.pop_front();
@@ -831,7 +845,11 @@ pub fn run() {
         }
         let Some(profile) = picked else { return };
         browser::follow_exe();
-        Store::open(data_dir("APPDATA"), &profile.id).set_last_profile(&profile);
+        let store = Store::open(data_dir("APPDATA"), &profile.id);
+        store.set_last_profile(&profile);
+        if new {
+            store.set_seen_version(update::VERSION);
+        }
         let _mutex = CreateMutexW(None, true, &HSTRING::from(format!("Local\\KansoBrowser{}", profile.id)));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             forward(&profile, arg.as_deref().unwrap_or(""));
@@ -977,6 +995,7 @@ unsafe fn start(profile: Profile, arg: Option<String>) -> windows::core::Result<
         let keys = Rc::new(KeyMap::new(&cfg.keys));
         KEYS.set(keys.clone());
         let ses = store.session();
+        let seen_version = store.seen_version();
         secure::set_on(cfg.general.warn_http);
         let theme = theme::load(&store.dir, &cfg.theme);
         let hwnd = make_window(&profile)?;
@@ -1028,6 +1047,9 @@ unsafe fn start(profile: Profile, arg: Option<String>) -> windows::core::Result<
             post_to(hwnd, Ev::OpenExternal(u));
         }
         post_to(hwnd, Ev::Tick);
+        if seen_version.as_deref() != Some(update::VERSION) {
+            post_to(hwnd, Ev::News(seen_version));
+        }
         Ok(())
     }
 }
@@ -1035,7 +1057,6 @@ unsafe fn start(profile: Profile, arg: Option<String>) -> windows::core::Result<
 struct Areas {
     strip: Rc4,
     marks: Option<Rc4>,
-    side: Option<Rc4>,
     books: Option<Rc4>,
     panes: Rc4,
 }
@@ -1078,11 +1099,11 @@ impl App {
                 hwnd,
                 profile,
                 font: Font::new(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
+                bar: bar_font(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
                 pal_font: list_font(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
                 pal: Palette::new(hwnd, inst, colors)?,
                 addr: Address::new(hwnd, inst, colors)?,
                 store, colors, theme, dark, trying: false, trying_font: false, fonts: vec![], env_state: Env::None, env: None, tabs, clock: 0, layout, focus,
-                sidebar: ses.sidebar.unwrap_or(false),
                 books: ses.books,
                 marks: ses.marks,
                 books_w: ses.books_w.filter(|w| w.is_finite()),
@@ -1094,7 +1115,6 @@ impl App {
                 book_sel: vec![],
                 renaming: vec![],
                 fetching: false,
-                scroll: 0,
                 keep: vec![],
                 closed: vec![],
                 minimized: false,
@@ -1131,7 +1151,8 @@ impl App {
                 font_size: cfg.theme.font_size,
                 ui_size: cfg.theme.size(),
                 marked: false,
-                book_rev: 0,
+                book_rev: u32::MAX,
+                tiles: vec![],
                 saved: vec![],
                 tear: None,
                 grip: None,
@@ -1215,6 +1236,7 @@ impl App {
             let _ = SetWindowPos(self.hwnd, None, p.x, p.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             let d = GetDpiForWindow(self.hwnd).max(96);
             self.font = Font::new(&self.cfg.theme, d);
+            self.bar = bar_font(&self.cfg.theme, d);
             self.pal_font = list_font(&self.cfg.theme, d);
             let r = self.tab_rects(self.areas().strip).into_iter().find(|t| t.0 == self.focus).map_or(Rc4 { x: 0, y: 0, w: 0, h: 0 }, |t| t.1);
             let mut at = POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 };
@@ -1227,7 +1249,7 @@ impl App {
 
     fn pull_tab(&mut self, x: i32, y: i32) -> bool {
         let (Hit::Tab(id), Some(from)) = (self.press, self.grip) else { return false };
-        let (c, row, m) = (self.client(), self.rows(self.areas().strip).0, self.font.lh);
+        let (c, row, m) = (self.client(), self.rows(self.areas().strip).0, self.bar.lh);
         let out = y < row.y - m || y >= row.y + row.h + m || x < -m || x >= c.w + m;
         let whole = self.tabs.len() == 1 && (x - from.0).abs().max((y - from.1).abs()) > m / 2 && !unsafe { IsZoomed(self.hwnd) }.as_bool();
         if !(out || whole) || self.fullscreen.is_some() {
@@ -1267,20 +1289,17 @@ impl App {
 
     fn areas(&self) -> Areas {
         let c = self.client();
-        let (cw, lh) = (self.font.cw, self.font.lh);
+        let (cw, lh) = (self.font.cw, self.bar.lh);
         let row = if self.fullscreen.is_some() { 0 } else { lh * 5 / 3 * if self.stacked() { 2 } else { 1 } };
         let strip = Rc4 { h: row, ..c };
         let marks = (self.marks && row > 0).then_some(Rc4 { y: row, h: lh * 3 / 2, ..c });
         let row = row + marks.map_or(0, |m| m.h);
         let body = Rc4 { y: row, h: (c.h - row).max(0), ..c };
-        let sw = (34 * cw).min(c.w / 3);
-        let side = (self.sidebar && c.w > 70 * cw).then_some(Rc4 { w: sw, ..body });
-        let off = side.map_or(0, |s| s.w);
         let bw = self.books_w.map_or((42 * cw).min(c.w / 3), |w| (w * cw as f32) as i32).min(c.w - 40 * cw).max(BOOKS_MIN * cw);
         let on = self.books && self.fullscreen.is_none() && c.w > 70 * cw;
         let books = on.then_some(Rc4 { x: c.w - bw, w: bw, ..body });
-        let w = body.w - off - books.map_or(0, |b| b.w);
-        Areas { strip, marks, side, books, panes: Rc4 { x: off, w, ..body } }
+        let w = body.w - books.map_or(0, |b| b.w);
+        Areas { strip, marks, books, panes: Rc4 { w, ..body } }
     }
 
     fn rows(&self, s: Rc4) -> (Rc4, Rc4) {
@@ -1293,15 +1312,15 @@ impl App {
 
     fn caption_buttons(&self, s: Rc4) -> [(Hit, Rc4); 3] {
         let s = self.rows(s).0;
-        let w = self.font.lh * 23 / 12;
+        let w = self.bar.lh * 23 / 12;
         let at = |i: i32| Rc4 { x: s.x + s.w - w * (3 - i), w, ..s };
         [(Hit::Min, at(0)), (Hit::Max, at(1)), (Hit::Close, at(2))]
     }
 
     fn tab_rects(&self, s: Rc4) -> Vec<(TabId, Rc4)> {
-        let lh = self.font.lh;
+        let lh = self.bar.lh;
         let (x0, x1) = if self.stacked() {
-            (s.x + self.font.cw / 2, self.caption_buttons(s)[0].1.x)
+            (s.x + self.bar.cw / 2, self.caption_buttons(s)[0].1.x)
         } else {
             let b = self.bar_rects(s);
             (b.tabs_x, b.address.x)
@@ -1324,7 +1343,7 @@ impl App {
     }
 
     fn tab_new_rect(&self, s: Rc4) -> Rc4 {
-        let lh = self.font.lh;
+        let lh = self.bar.lh;
         let (w, gap) = (lh * 3 / 2, lh / 5);
         let end = self.tab_rects(s).last().map_or(s.x, |t| t.1.x + t.1.w);
         let s = self.rows(s).0;
@@ -1341,7 +1360,7 @@ impl App {
     }
 
     fn tab_x(&self, id: TabId, r: Rc4) -> Option<Rc4> {
-        let lh = self.font.lh;
+        let lh = self.bar.lh;
         (r.w > lh * 4 || id == self.focus).then(|| {
             let s = lh * 5 / 6;
             Rc4 { x: r.x + r.w - s - lh / 4, y: r.y + (r.h - s) / 2, w: s, h: s }
@@ -1350,8 +1369,8 @@ impl App {
 
     fn tab_reload(&self, id: TabId, r: Rc4) -> Option<Rc4> {
         let x = self.tab_x(id, r)?;
-        let ok = r.w > self.font.lh * 5 && self.tab(id).is_some_and(|t| !t.is_start());
-        ok.then_some(Rc4 { x: x.x - x.w - self.font.lh / 6, ..x })
+        let ok = r.w > self.bar.lh * 5 && self.tab(id).is_some_and(|t| !t.is_start());
+        ok.then_some(Rc4 { x: x.x - x.w - self.bar.lh / 6, ..x })
     }
 
     fn can_move(&self) -> (bool, bool) {
@@ -1365,7 +1384,7 @@ impl App {
     fn bar_rects(&self, strip: Rc4) -> Bar {
         let two = self.stacked();
         let b = self.rows(strip).1;
-        let (cw, lh) = (self.font.cw, self.font.lh);
+        let (cw, lh) = (self.bar.cw, self.bar.lh);
         let s = lh * 4 / 3;
         let y = b.y + (b.h - s) / 2;
         let left = |i: i32| Rc4 { x: b.x + cw / 2 + i * (s + cw / 4), y, w: s, h: s };
@@ -1463,6 +1482,12 @@ impl App {
         {
             return Hit::Warn(id, b.0);
         }
+        if let Some((id, r)) = self.layout.rects(a.panes).into_iter().find(|(_, r)| r.contains(x, y))
+            && self.tab(id).is_some_and(|t| t.is_start() && t.error.is_none())
+            && let Some(i) = self.site_rects(self.inner(r)).iter().position(|r| r.contains(x, y))
+        {
+            return Hit::Site(id, i);
+        }
         Hit::None
     }
 
@@ -1476,14 +1501,6 @@ impl App {
 
     fn is_split(&self) -> bool {
         matches!(self.layout, Node::Split { .. })
-    }
-
-    fn side_pad(&self) -> i32 {
-        self.font.lh / 4
-    }
-
-    fn side_rows(&self) -> usize {
-        self.areas().side.map_or(0, |s| ((s.h - 2 * self.side_pad()) / self.font.lh).max(0) as usize)
     }
 
     fn tab(&self, id: TabId) -> Option<&Tab> {
@@ -1500,6 +1517,9 @@ impl App {
     }
 
     fn add_tab(&mut self, url: String, title: String) -> TabId {
+        if url.is_empty() {
+            self.load_sites();
+        }
         let id = next_id();
         let at = self.tabs.iter().position(|t| t.id == self.focus).map_or(self.tabs.len(), |i| i + 1);
         self.tabs.insert(at, Tab::new(id, url, title));
@@ -1544,7 +1564,7 @@ impl App {
     fn tab_at(&self, x: i32, y: i32) -> Option<TabId> {
         match self.hit(x, y) {
             Hit::Tab(id) | Hit::TabX(id) | Hit::TabR(id) => Some(id),
-            _ => self.side_tab(&self.areas(), x, y),
+            _ => None,
         }
     }
 
@@ -1560,13 +1580,6 @@ impl App {
         }
         if self.page_full.is_some_and(|p| p != id) {
             self.set_page_full(None);
-        }
-        let i = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
-        let rows = self.side_rows().max(1);
-        if i < self.scroll {
-            self.scroll = i;
-        } else if i >= self.scroll + rows {
-            self.scroll = i + 1 - rows;
         }
         self.save = true;
         self.update_caption();
@@ -1922,8 +1935,8 @@ impl App {
     }
 
     fn place_addr(&self) {
-        let (r, cw) = (self.bar_rects(self.areas().strip).address, self.font.cw);
-        self.addr.place(Rc4 { x: r.x + cw * 3 / 2, w: (r.w - 3 * cw).max(0), ..r }, &self.font);
+        let (r, cw) = (self.bar_rects(self.areas().strip).address, self.bar.cw);
+        self.addr.place(Rc4 { x: r.x + cw * 3 / 2, w: (r.w - 3 * cw).max(0), ..r }, &self.bar);
     }
 
     fn open_addr(&mut self, text: &str) {
@@ -2069,14 +2082,13 @@ impl App {
             }
             let a = self.areas();
             if self.fullscreen.is_none() {
-                self.draw_strip(p, a.strip);
-                self.draw_bar(p, a.strip);
+                p.with_font(&self.bar, |p| {
+                    self.draw_strip(p, a.strip);
+                    self.draw_bar(p, a.strip);
+                });
             }
             if let Some(m) = a.marks {
-                self.draw_marks(p, m);
-            }
-            if let Some(s) = a.side {
-                self.draw_side(p, s);
+                p.with_font(&self.bar, |p| self.draw_marks(p, m));
             }
             if let Some(b) = a.books {
                 self.draw_books(p, b);
@@ -2257,7 +2269,7 @@ impl App {
     }
 
     fn mark_rects(&self, b: Rc4) -> (Vec<Rc4>, Option<Rc4>) {
-        let (cw, lh) = (self.font.cw, self.font.lh);
+        let (cw, lh) = (self.bar.cw, self.bar.lh);
         let y = b.y + lh / 8;
         let h = b.h - 1 - lh / 4;
         let list = &self.store.bookmarks;
@@ -2265,7 +2277,7 @@ impl App {
         let mut x = b.x + cw / 2;
         let mut out = vec![];
         for (i, m) in list.iter().enumerate() {
-            let w = lh * 2 / 3 + cw * 5 / 2 + text_width(&self.font, m.name()).min(20 * cw);
+            let w = lh * 2 / 3 + cw * 5 / 2 + text_width(&self.bar, m.name()).min(20 * cw);
             let end = if i + 1 == list.len() { b.x + b.w - cw / 2 } else { more.x };
             if x + w > end {
                 return (out, Some(more));
@@ -2575,7 +2587,41 @@ impl App {
         Some(Drop { parent: row.path[..d - 1].to_vec(), at: row.path[d - 1] + 1, row: i, side: 1 })
     }
 
+    fn load_sites(&mut self) {
+        self.tiles = match self.cfg.general.new_tab() {
+            1 => self.store.frequent(SITES),
+            2 => books::pages(&self.store.bookmarks).into_iter().take(SITES).map(|b| (b.url.clone(), b.name().to_string())).collect(),
+            _ => vec![],
+        };
+        self.icons.want(self.tiles.iter().map(|s| s.0.as_str()), self.hwnd, WM_ICON);
+    }
+
+    fn site_rects(&self, r: Rc4) -> Vec<Rc4> {
+        let lh = self.pal_font.lh;
+        let (w, h, g) = (lh * 6, lh * 4, lh / 3);
+        let cols = ((r.w - 2 * lh + g) / (w + g)).clamp(0, 4).min(self.tiles.len() as i32);
+        let top = r.y + r.h / 5;
+        let rows = (r.y + r.h - top + g) / (h + g);
+        if cols == 0 {
+            return vec![];
+        }
+        let x = r.x + (r.w - cols * (w + g) + g) / 2;
+        (0..self.tiles.len() as i32).filter(|i| i / cols < rows).map(|i| Rc4 { x: x + i % cols * (w + g), y: top + i / cols * (h + g), w, h }).collect()
+    }
+
+    fn site_click(&mut self, id: TabId, i: usize, how: How) {
+        let Some((url, _)) = self.tiles.get(i).cloned() else { return };
+        self.focus_pane(id);
+        if how == How::Tab {
+            let new = self.add_tab(url, String::new());
+            self.show_tab(new);
+            return self.focus_page();
+        }
+        self.open(url, how);
+    }
+
     fn want_icons(&mut self) {
+        self.load_sites();
         if self.books || self.marks {
             let urls = books::pages(&self.store.bookmarks).into_iter().map(|b| b.url.as_str());
             self.icons.want(urls, self.hwnd, WM_ICON);
@@ -2727,29 +2773,6 @@ impl App {
         }
     }
 
-    fn draw_side(&self, p: &Painter, s: Rc4) {
-        let (cw, lh) = (p.f.cw, p.f.lh);
-        for (i, t) in self.tabs.iter().enumerate().skip(self.scroll).take(self.side_rows()) {
-            let r = Rc4 { x: s.x + cw, y: s.y + self.side_pad() + (i - self.scroll) as i32 * lh, w: s.w - 2 * cw, h: lh };
-            let shown = self.layout.contains(t.id);
-            if t.id == self.focus {
-                p.pill(r, p.c.sel);
-            }
-            let state = if t.audio {
-                tr!("Playing", "再生中", "播放中")
-            } else if t.loading || matches!(t.page, Page::Creating) {
-                tr!("Loading", "読込中", "加载中")
-            } else {
-                ""
-            };
-            let r = Rc4 { x: r.x + cw, w: r.w - 2 * cw, ..r };
-            let used = p.text_right(r, state, if t.audio { p.c.accent } else { p.c.dim });
-            let gap = if used > 0 { used + cw } else { 0 };
-            let awake = shown || (t.live().is_some() && !t.suspended);
-            p.text(Rc4 { w: r.w - gap, ..r }, t.name(), if awake { p.c.text } else { p.c.dim });
-        }
-    }
-
     fn warn_buttons(&self, r: Rc4) -> [(bool, Rc4); 2] {
         let (cw, lh) = (self.font.cw, self.font.lh);
         let w = (32 * cw).min((r.w - 7 * cw) / 2).max(0);
@@ -2841,21 +2864,36 @@ impl App {
         if self.addr.open && t.id == self.focus && let Some((s, _)) = &self.notice {
             p.text(line(0), s, p.c.accent);
         }
-        use Action::*;
-        let list = [TabNew, Palette, Links, SplitRight, BookmarkBar, History];
-        let w = (46 * cw).min(r.w - 2 * cw);
-        let top = r.y + r.h / 5;
-        let r = Rc4 { x: r.x + (r.w - w) / 2, y: top, w, h: r.y + r.h - top };
-        let line = |i: i32| Rc4 { x: r.x, y: r.y + lh * (i + 1), w: r.w, h: lh };
-        let mut i = 0;
-        for a in list {
-            let k = self.keys.name(a);
-            if k.is_empty() || lh * (i + 2) > r.h {
-                continue;
+        let sites = self.site_rects(r);
+        for (i, (q, (url, name))) in sites.iter().zip(&self.tiles).enumerate() {
+            let hot = self.hot == Hit::Site(t.id, i);
+            p.round(*q, lh / 2, if hot { p.c.sel } else { p.c.panel });
+            let s = q.h * 2 / 5;
+            let ic = Rc4 { x: q.x + (q.w - s) / 2, y: q.y + q.h / 6, w: s, h: s };
+            match self.icons.get(url) {
+                Some(i) => p.icon(ic, i),
+                None => p.glyph(ic, "\u{E774}", p.c.dim, false),
             }
-            let used = p.text_right(line(i), k, p.c.dim);
-            p.text(Rc4 { w: w - used - cw, ..line(i) }, a.label(), p.c.text);
-            i += 1;
+            p.text_center(Rc4 { x: q.x + cw, y: q.y + q.h - lh * 3 / 2, w: q.w - 2 * cw, h: lh }, name, p.c.text);
+        }
+        if self.cfg.general.shortcuts {
+            p.with_font(&self.pal_font, |p| self.draw_shortcuts(p, r, &sites));
+        }
+    }
+
+    fn draw_shortcuts(&self, p: &Painter, r: Rc4, sites: &[Rc4]) {
+        use Action::*;
+        let (cw, lh) = (p.f.cw, p.f.lh * 5 / 4);
+        let mut list: Vec<(&str, &str)> = [TabNew, Palette, Links, SplitRight, BookmarkBar, History].iter().map(|a| (a.label(), self.keys.name(*a))).filter(|l| !l.1.is_empty()).collect();
+        let wide = |f: fn(&(&str, &str)) -> usize, l: &[(&str, &str)]| l.iter().map(|x| p.width(if f(x) == 0 { x.0 } else { x.1 })).max().unwrap_or(0);
+        let w = (wide(|_| 0, &list) + 4 * cw + wide(|_| 1, &list)).min(r.w - 4 * cw);
+        let (x, end) = (r.x + r.w - w - 3 * cw, r.y + r.h - p.f.lh);
+        let top = sites.iter().filter(|s| s.x + s.w > x - cw).map(|s| s.y + s.h).max().unwrap_or(r.y) + p.f.lh;
+        list.truncate(((end - top) / lh).max(0) as usize);
+        for (i, (name, key)) in list.iter().enumerate() {
+            let q = Rc4 { x, y: end - lh * (list.len() - i) as i32, w, h: lh };
+            let used = p.text_right(q, key, p.c.dim);
+            p.text(Rc4 { w: w - used - cw, ..q }, name, p.c.text);
         }
     }
 
@@ -2930,7 +2968,7 @@ impl App {
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut at);
         }
-        let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+        let font = Font::new(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
         menu::open(self.hwnd, at, items, self.colors, font);
     }
 
@@ -2970,6 +3008,7 @@ impl App {
         let d = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
         let _old = std::mem::replace(&mut self.pal_font, list_font(&t, d));
         self.font = Font::new(&t, d);
+        self.bar = bar_font(&t, d);
         self.pal.set_font(&self.pal_font);
         self.arrange();
         self.redraw();
@@ -3142,6 +3181,7 @@ impl App {
             }
             What::ClearHistory => {
                 self.store.clear_history();
+                self.load_sites();
                 self.say(tr!("Browsing history cleared", "閲覧履歴の一覧を消しました", "已清除浏览记录"));
             }
             What::Cancel => {}
@@ -3306,10 +3346,9 @@ impl App {
                 Id::FontSize, tr!("Text size", "文字の大きさ", "文字大小"), tr!("Text in this window changes when you reopen it", "この画面の文字は、開き直すと変わります", "此窗口中的文字在重新打开后改变"),
                 Step(format!("{}", t.font_size), t.font_size > FONT_SIZES.0, t.font_size < FONT_SIZES.1),
             ),
-            row(Id::Size, tr!("Interface size", "画面の大きさ", "界面大小"), tr!("Buttons, tabs, menus and this window", "ボタン・タブ・メニュー・この設定画面", "按钮、标签页、菜单和此设置窗口"), Choice([tr!("Large", "大", "大"), tr!("Medium", "中", "中"), tr!("Small", "小", "小")].map(String::from).to_vec(), t.size())),
+            row(Id::Size, tr!("Interface size", "画面の大きさ", "界面大小"), tr!("Menus, lists and this window. The bars at the top stay the same", "メニュー・一覧・この設定画面。上のバーの大きさは変わらない", "菜单、列表和此设置窗口。顶部各栏大小不变"), Choice([tr!("Large", "大", "大"), tr!("Medium", "中", "中"), tr!("Small", "小", "小")].map(String::from).to_vec(), t.size())),
             row(Id::Address, tr!("Address bar position", "アドレスバーの場所", "地址栏位置"), "", Choice(vec![tr!("Beside the tabs", "タブの右横", "标签页右侧").into(), tr!("Below the tabs", "タブの下の段", "标签页下方").into()], self.two_rows as usize)),
             row(Id::Marks, tr!("Bookmarks toolbar", "ブックマークツールバー", "书签工具栏"), tr!("Show below the address bar", "アドレスバーの下に並べる", "显示在地址栏下方"), Switch(self.marks)),
-            row(Id::SideList, tr!("Vertical tab list", "縦のタブ一覧", "垂直标签页列表"), tr!("Show on the left", "左側に出す", "显示在左侧"), Switch(self.sidebar)),
             row(Id::Dark, tr!("Ask sites to use dark colors", "サイトも暗い配色にする", "让网站也使用深色"), tr!("When off, follows the Windows setting", "オフなら、Windows の設定に合わせる", "关闭时跟随 Windows 设置"), Switch(g.dark)),
         ];
         if theme::is_own(&self.theme) {
@@ -3335,6 +3374,8 @@ impl App {
                     all.iter().position(|s| s.0 == startup).unwrap_or(0),
                 ),
             ),
+            row(Id::NewTab, tr!("Sites on the new tab page", "新しいタブに出すサイト", "新标签页上的网站"), "", Choice([tr!("None", "なし", "无"), tr!("Often visited", "よく見るサイト", "经常访问"), tr!("Bookmarks", "ブックマーク", "书签")].map(String::from).to_vec(), g.new_tab())),
+            row(Id::Shortcuts, tr!("Shortcuts on the new tab page", "新しいタブにショートカット一覧を出す", "在新标签页显示快捷键"), tr!("At the bottom right", "右下に並べる", "显示在右下角"), Switch(g.shortcuts)),
             row(Id::AskProfile, tr!("Choose a profile at every startup", "起動するたびにプロファイルを選ぶ", "每次启动时选择用户配置"), tr!("When off, the last one opens right away", "オフなら、最後に使ったものをすぐ開く", "关闭时直接打开上次使用的配置"), Switch(self.store.ask_profile())),
         ];
         let mut safe = vec![
@@ -3376,6 +3417,7 @@ impl App {
         let rest = vec![
             row(Id::AutoUpdate, tr!("Update automatically", "新しい版を自動で入れる", "自动更新"), tr!("Updates take effect the next time you open Kanso", "見つけたら入れておき、次に開いたときに変わる", "新版本会在后台安装，下次打开 Kanso 时生效"), Switch(g.auto_update)),
             row(Id::Update, &format!("Kanso {}", update::VERSION), &found, Button(tr!("Check", "確かめる", "检查").into())),
+            row(Id::News, news::TITLE, tr!("What changed in this version and earlier ones", "この版と、これまでの版で変わったこと", "此版本及以往版本的变化"), Button(tr!("Show", "見る", "查看").into())),
             row(Id::Setup, tr!("Show the first-run setup again", "最初の設定画面をもう一度出す", "再次显示初始设置画面"), tr!("The next time Kanso starts", "次に Kanso を起動したとき", "下次启动 Kanso 时"), Button(tr!("Show", "出す", "显示").into())),
             row(Id::Config, tr!("Settings file", "設定ファイル", "设置文件"), tr!("Shortcuts and more. Save it and reopen Kanso to apply", "キー割り当てなど。保存して開き直すと反映", "快捷键等。保存后重新打开 Kanso 生效"), Button(tr!("Open", "開く", "打开").into())),
         ];
@@ -3451,15 +3493,21 @@ impl App {
                 }
                 true
             }
+            (Id::NewTab, Pick(i)) => {
+                let Some(s) = crate::store::General::NEW_TAB.get(i) else { return };
+                self.cfg.general.new_tab = s.to_string();
+                self.load_sites();
+                self.redraw();
+                self.store.set_config("general", "new_tab", &format!("\"{s}\""))
+            }
+            (Id::Shortcuts, Turn(_)) => {
+                self.cfg.general.shortcuts = on;
+                self.redraw();
+                self.store.set_config("general", "shortcuts", &on.to_string())
+            }
             (Id::Marks, Turn(_)) => {
                 if self.marks != on {
                     self.act(Action::BookmarkBar);
-                }
-                true
-            }
-            (Id::SideList, Turn(_)) => {
-                if self.sidebar != on {
-                    self.act(Action::Sidebar);
                 }
                 true
             }
@@ -3523,6 +3571,10 @@ impl App {
                 true
             }
             (Id::Browser, _) => browser::choose(),
+            (Id::News, _) => {
+                self.close_settings();
+                return self.show_news(news::NOTES);
+            }
             (Id::Setup, _) => return self.act(Action::Setup),
             (Id::ClearLogins, _) => return self.act(Action::PasswordsClear),
             (Id::ClearHistory, _) => return self.act(Action::HistoryClear),
@@ -3530,7 +3582,7 @@ impl App {
                 self.close_settings();
                 let old = Some(self.theme.clone()).filter(|_| id == Id::EditTheme);
                 let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
-                return maker::open(self.hwnd, old, self.colors, self.colors, self.dark, font);
+                return maker::open(self.hwnd, old, self.colors, self.colors, font);
             }
             (Id::Import | Id::Extensions | Id::Config, _) => {
                 self.close_settings();
@@ -3545,6 +3597,11 @@ impl App {
         if !ok {
             self.say(tr!("Could not save. There may be a mistake in the settings file", "保存できませんでした。設定ファイルに書き間違いがあるかもしれません", "无法保存。设置文件中可能有书写错误"));
         }
+    }
+
+    fn show_news(&self, notes: &'static [news::Note]) {
+        let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+        news::open(self.hwnd, notes, self.colors, font);
     }
 
     fn apply_save_passwords(&self) {
@@ -3660,7 +3717,10 @@ impl App {
                 self.book_sel.clear();
                 self.store.toggle_bookmark(&u, "");
             }
-            What::Hist(u) => self.store.forget(&u),
+            What::Hist(u) => {
+                self.store.forget(&u);
+                self.load_sites();
+            }
             What::Got(p) => self.downloads.forget(&p),
             What::Ext(id, _) => {
                 self.jobs.push_back(Job::Remove(id));
@@ -3914,11 +3974,6 @@ impl App {
                 if u.starts_with("http://") || u.starts_with("https://") {
                     shell_open(u);
                 }
-            }
-            Sidebar => {
-                self.sidebar = !self.sidebar;
-                self.save = true;
-                self.arrange();
             }
             TwoRows => {
                 self.two_rows = !self.two_rows;
@@ -4326,10 +4381,12 @@ impl App {
             Ev::Resized => {
                 let min = unsafe { IsIconic(self.hwnd) }.as_bool();
                 self.minimized = min;
+                maker::follow(self.hwnd);
                 self.save = true;
                 self.arrange();
             }
             Ev::Moved => {
+                maker::follow(self.hwnd);
                 for t in &self.tabs {
                     if let Some((c, _)) = t.live() {
                         unsafe {
@@ -4341,7 +4398,7 @@ impl App {
             }
             Ev::Activated(on) => {
                 let fg = unsafe { GetForegroundWindow() };
-                let early = on && fg != self.hwnd && fg != self.pal.hwnd && settings::window(self.hwnd) != Some(fg);
+                let early = on && fg != self.hwnd && fg != self.pal.hwnd && !popup::owned(fg, self.hwnd);
                 unsafe {
                     if early {
                         SetTimer(Some(self.hwnd), FOCUS_TIMER, 100, None);
@@ -4355,6 +4412,7 @@ impl App {
                 if on && !early {
                     if fg == self.hwnd && !self.pal.open {
                         settings::close();
+                        news::close();
                     }
                     self.check_covered();
                     self.focus_page();
@@ -4362,6 +4420,7 @@ impl App {
             }
             Ev::Dpi(d) => {
                 self.font = Font::new(&self.cfg.theme, d);
+                self.bar = bar_font(&self.cfg.theme, d);
                 self.pal_font = list_font(&self.cfg.theme, d);
                 self.arrange();
             }
@@ -4392,8 +4451,6 @@ impl App {
                         }
                     }
                     return;
-                } else if let Some(id) = self.side_tab(&a, x, y) {
-                    self.show_tab(id);
                 } else if let Some((id, _)) = self.layout.rects(a.panes).into_iter().find(|(_, r)| r.contains(x, y)) {
                     self.focus_pane(id);
                     self.addr_left = true;
@@ -4487,6 +4544,7 @@ impl App {
                     }
                     Hit::Downloads => self.act(Action::Downloads),
                     Hit::Warn(id, go) => return self.answer(id, go),
+                    Hit::Site(id, i) => return self.site_click(id, i, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here }),
                     Hit::Books => self.act(Action::BookmarkBar),
                     Hit::BookClose => self.act(Action::BookmarkTree),
                     Hit::Book(i) => self.book_click(i, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here }),
@@ -4560,6 +4618,9 @@ impl App {
                 self.focus_page();
             }
             Ev::MiddleUp(x, y) => {
+                if let Hit::Site(id, i) = self.hit(x, y) {
+                    return self.site_click(id, i, How::Tab);
+                }
                 if let Hit::Mark(i) = self.hit(x, y) {
                     if self.store.bookmarks[i].children.is_none() {
                         self.mark_click(i, How::Tab);
@@ -4581,11 +4642,7 @@ impl App {
                 self.clamp_books();
                 self.redraw();
             }
-            Ev::Wheel(d) => {
-                let max = self.tabs.len().saturating_sub(self.side_rows());
-                self.scroll = if d > 0 { self.scroll.saturating_sub(3) } else { (self.scroll + 3).min(max) };
-                self.redraw();
-            }
+            Ev::Wheel(_) => {}
             Ev::Tick => {
                 self.check_covered();
                 self.measure_ram();
@@ -4638,6 +4695,10 @@ impl App {
                 }
             }
             Ev::Setting(id, c) => self.change_setting(id, c),
+            Ev::News(seen) => {
+                self.store.set_seen_version(update::VERSION);
+                self.show_news(news::since(seen.as_deref()));
+            }
             Ev::SettingsClose => self.close_settings(),
             Ev::Taskbar => {
                 self.marked = false;
@@ -4757,15 +4818,6 @@ impl App {
         }
     }
 
-    fn side_tab(&self, a: &Areas, x: i32, y: i32) -> Option<TabId> {
-        let s = a.side.filter(|s| s.contains(x, y))?;
-        let i = usize::try_from((y - s.y - self.side_pad()).div_euclid(self.font.lh)).ok()?;
-        if i >= self.side_rows() {
-            return None;
-        }
-        self.tabs.get(self.scroll + i).map(|t| t.id)
-    }
-
     fn session(&self) -> Session {
         let mut wp = self.fullscreen.unwrap_or_default();
         if self.fullscreen.is_none() {
@@ -4788,7 +4840,6 @@ impl App {
                 .collect(),
             layout,
             focus: self.focus,
-            sidebar: Some(self.sidebar),
             books: self.books,
             marks: self.marks,
             books_w: self.books_w,
@@ -4943,6 +4994,10 @@ fn copy(hwnd: HWND, s: &str) -> bool {
         let _ = CloseClipboard();
         ok
     }
+}
+
+fn bar_font(t: &crate::store::Theme, dpi: u32) -> Font {
+    Font::new(&crate::store::Theme { size: "medium".into(), ..t.clone() }, dpi)
 }
 
 fn list_font(t: &crate::store::Theme, dpi: u32) -> Font {
@@ -5102,6 +5157,11 @@ unsafe fn is_covered(hwnd: HWND) -> bool {
     }
 }
 
+fn ask(hwnd: HWND, text: &str, yes: Option<&'static str>) -> bool {
+    let look = with(hwnd, |a| (a.colors, list_font(&a.cfg.theme, unsafe { GetDpiForWindow(hwnd) }.max(96))));
+    look.is_some_and(|(c, f)| popup::ask(hwnd, text, yes, c, f))
+}
+
 fn confirm_store(hwnd: HWND, r: Result<webstore::Fetched, String>) {
     let post = |e| post_to(hwnd, e);
     let f = match r {
@@ -5109,9 +5169,8 @@ fn confirm_store(hwnd: HWND, r: Result<webstore::Fetched, String>) {
         Err(e) => return post(Ev::StoreDone(None, trf!("Could not add: {e}", "追加できません: {e}", "无法添加：{e}"))),
     };
     let can = if f.can.is_empty() { tr!("- Uses no special permissions", "・特別な許可は使いません", "・不使用特殊权限").into() } else { trf!("- {}", "・{}", "・{}", f.can.join(tr!("\n- ", "\n・", "\n・"))) };
-    let s = wide(&trf!("Add “{}”?\n\nThis extension can:\n{can}", "「{}」を追加しますか？\n\nこの拡張機能ができること:\n{can}", "要添加“{}”吗？\n\n此扩展程序可以：\n{can}", f.name));
-    let yes = unsafe { MessageBoxW(Some(hwnd), PCWSTR(s.as_ptr()), w!("Kanso"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) } == IDYES;
-    if yes {
+    let s = trf!("Add “{}”?\n\nThis extension can:\n{can}", "「{}」を追加しますか？\n\nこの拡張機能ができること:\n{can}", "要添加“{}”吗？\n\n此扩展程序可以：\n{can}", f.name);
+    if ask(hwnd, &s, Some(tr!("Add", "追加する", "添加"))) {
         post(Ev::StoreDone(Some((f.dir, f.name.clone())), trf!("Adding “{}”", "「{}」を追加しています", "正在添加“{}”", f.name)));
     } else {
         if let Some(root) = f.dir.parent() {
@@ -5179,11 +5238,9 @@ fn show_menu(hwnd: HWND, m: Menu) {
         }
         if cmd == MENU_DELETE
             && let Some(s) = &m.confirm
+            && !ask(hwnd, s, Some(tr!("Delete", "削除する", "删除")))
         {
-            let s = wide(s);
-            if MessageBoxW(Some(hwnd), PCWSTR(s.as_ptr()), w!("Kanso"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
-                return;
-            }
+            return;
         }
         if cmd != 0 {
             post(Ev::BookCmd(cmd, m.path));
@@ -5300,8 +5357,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_REPORT => {
                 if let Some(s) = REPORT.take() {
-                    let s = wide(&s);
-                    MessageBoxW(Some(hwnd), PCWSTR(s.as_ptr()), w!("Kanso"), MB_OK | MB_ICONINFORMATION);
+                    ask(hwnd, &s, None);
                 }
                 return LRESULT(0);
             }
