@@ -82,7 +82,7 @@ fn rows(store: &Store, cfg: &Config) -> Vec<Row> {
         row(Kind::Address, tr!("Address bar", "アドレスバー", "地址栏"), &[tr!("Beside the tabs", "タブの右横", "标签页右侧"), tr!("Below the tabs", "タブの下", "标签页下方")], store.two_rows() as usize),
         row(Kind::Marks, tr!("Bookmarks toolbar", "ブックマークツールバー", "书签工具栏"), &[tr!("Hide", "隠す", "隐藏"), tr!("Show below the address bar", "アドレスバーの下に出す", "显示在地址栏下方")], store.session().marks as usize),
         row(
-            Kind::Startup, tr!("Startup", "起動したとき", "启动时"), &[tr!("Start page", "スタートだけ", "仅起始页"), tr!("Last tabs and start page", "前のタブとスタート", "上次的标签页和起始页"), tr!("Last tabs", "前のタブだけ", "仅上次的标签页")],
+            Kind::Startup, tr!("Startup", "起動したとき", "启动时"), &[tr!("Home", "ホームだけ", "仅主页"), tr!("Last tabs and home", "前のタブとホーム", "上次的标签页和主页"), tr!("Last tabs", "前のタブだけ", "仅上次的标签页")],
             Startup::ALL.iter().position(|s| s.0 == startup).unwrap_or(0),
         ),
         row(Kind::AskProfile, tr!("Profile picker", "プロファイルの選択画面", "用户配置选择画面"), &[tr!("At every startup", "起動のたびに出す", "每次启动时显示"), tr!("Don't show", "出さない", "不显示")], !store.ask_profile() as usize),

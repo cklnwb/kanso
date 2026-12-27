@@ -19,7 +19,10 @@ pub const NOTES: &[Note] = &[
     ("0.3.0", &[
         ["After an update, Kanso shows what is new. You can see it again under Settings > Other", "新しい版になったとき、何が変わったかを表示します。設定の「その他」からいつでも見直せます", "更新后会显示新增内容。可随时在“设置 > 其他”中再次查看"],
         ["Changing the interface size no longer changes the tab bar, address bar and bookmarks toolbar", "画面の大きさを変えても、タブバー・アドレスバー・ブックマークツールバーの大きさは変わらなくなりました", "更改界面大小时，标签栏、地址栏和书签工具栏的大小不再改变"],
-        ["Choose what a new tab shows: often visited sites, bookmarks or nothing. Shortcuts are now larger, at the bottom right", "新しいタブに出すものを選べます（よく見るサイト・ブックマーク・なし）。ショートカット一覧は右下に大きく出ます", "可选择新标签页显示的内容：经常访问的网站、书签或无。快捷键列表移到右下角并放大"],
+        ["The address bar below the tabs is shorter, and its text starts at the left", "タブの下の段のアドレスバーを短くし、文字を左に寄せました", "标签页下方的地址栏变短，文字靠左显示"],
+        ["A home button replaces new tabs. Home is always there without taking up space in the tab bar, and whatever you open from it gets its own tab", "新しいタブの代わりにホームボタンを付けました。ホームはタブバーの場所を取らず、そこから検索や移動をすると新しいタブで開きます", "以主页按钮取代新标签页。主页始终存在且不占用标签栏，从主页打开的内容会在新标签页中显示"],
+        ["On the home page the address bar moves to the middle of the page, leaving more room for tabs", "ホームではアドレスバーが画面の中に移り、上のタブの場所が広くなります", "在主页上，地址栏移到页面中间，为标签页留出更多空间"],
+        ["Choose what the home page shows: often visited sites, bookmarks or nothing. Shortcuts are now larger, at the bottom right", "ホームに出すものを選べます（よく見るサイト・ブックマーク・なし）。ショートカット一覧は右下に大きく出します", "可选择主页显示的内容：常访问的网站、书签或不显示。快捷键列表移至右下角并加大"],
         ["Settings, the theme editor and questions open as popups over Kanso. Esc closes them", "設定・テーマ作り・確認は、Kanso の画面に重ねて出ます。Esc で閉じます", "设置、主题编辑和确认会以弹出层显示在 Kanso 上，按 Esc 关闭"],
         ["The address bar is easier to see. The site name is brighter, and a lock marks encrypted sites", "アドレスバーを見やすくしました。サイトの名前が明るく出て、暗号化されたサイトには鍵の印が付きます", "地址栏更清晰：网站名称更明亮，加密网站带锁形标记"],
         ["With the address bar below the tabs, it is shorter and in the middle", "アドレスバーをタブの下に置いたときは、短くして真ん中に出ます", "地址栏位于标签页下方时，会缩短并居中"],

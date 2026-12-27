@@ -17,7 +17,7 @@ pub enum Shape {
     Star,
     StarOn,
     Video,
-    Plus,
+    Home,
 }
 
 enum Op {
@@ -44,7 +44,7 @@ fn ops(s: Shape) -> (Vec<Op>, Vec<Op>) {
             vec![Line(vec![(14.2, 2.4), (14.2, 6.2), (10.4, 6.2)]), Close],
         ),
         Shape::Stop => (vec![Line(vec![(3.0, 3.0), (13.0, 3.0), (13.0, 13.0), (3.0, 13.0)]), Close], vec![]),
-        Shape::Plus => (vec![Line(vec![(8.0, 1.6), (8.0, 14.4)]), Next, Line(vec![(1.6, 8.0), (14.4, 8.0)])], vec![]),
+        Shape::Home => (vec![Line(vec![(1.4, 8.2), (8.0, 2.0), (14.6, 8.2)]), Next, Line(vec![(3.4, 6.8), (3.4, 14.2), (6.4, 14.2), (6.4, 9.8), (9.6, 9.8), (9.6, 14.2), (12.6, 14.2), (12.6, 6.8)])], vec![]),
         Shape::Puzzle => (
             vec![
                 Line(vec![(1.4, 7.4), (1.4, 3.2), (13.2, 3.2), (13.2, 14.8), (1.4, 14.8), (1.4, 10.6)]),

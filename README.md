@@ -44,10 +44,10 @@ Kanso looks for a new version on GitHub shortly after it starts and every 6 hour
 
 ## The window
 
-From the left, the top row has back and forward (only when they can be used), the tabs, a "+" button, the address bar and the buttons. The number next to the address bar is the RAM used by all of Kanso. The "…" button opens the menu.
+From the left, the top row has the home button, back and forward (only when they can be used), the tabs, the address bar and the buttons. The number next to the address bar is the RAM used by all of Kanso. The "…" button opens the menu.
 
 - To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The bookmarks toolbar can be shown with either layout
-- After opening a new tab, just type to search or enter a URL
+- Press the home button or `Ctrl+T` for the home page, then just type to search or enter a URL. It opens in a new tab. Home itself is always there and takes no space among the tabs, and its address bar is in the page instead of the top row
 - Select text on a page and right-click it to search for it in a new tab
 - Drag tabs to reorder them. Close them with the "×", a middle click or `Alt`+click
 - Drag a tab out of the row to give it its own window, or drop it on the tabs of another window of the same profile. The page is not reloaded, so videos and unfinished text carry on
@@ -144,7 +144,7 @@ Font under Settings > Appearance opens a list. `↑` `↓` show each font right 
 
 ### Interface size
 
-Large, Medium or Small under Settings > Appearance. It changes the menus, the palette, the bookmark list, the start page and the Settings window. The tab bar, address bar and bookmarks toolbar stay the same size. Text size can be changed separately.
+Large, Medium or Small under Settings > Appearance. It changes the menus, the palette, the bookmark list, the home page and the Settings window. The tab bar, address bar and bookmarks toolbar stay the same size. Text size can be changed separately.
 
 ### Search engine
 
@@ -154,13 +154,13 @@ Google, Yahoo! JAPAN, Bing, DuckDuckGo, Brave Search or Startpage. To use anothe
 
 When the row is full, all tabs shrink together. Under Settings > Appearance > When there are many tabs, choose what happens next: shrink to icons, keep them easy to click and scroll with the arrows or the mouse wheel, put the rest in a list, or show the name and "×" under the tab you point at.
 
-### New tab page
+### Home page
 
-Under Settings > Startup and search, choose the sites it shows: often visited, bookmarks or none. The shortcut list at the bottom right can be turned off. Click a site to open it, or `Ctrl`+click or middle-click for a new tab.
+Under Settings > Startup and search, choose the sites it shows: often visited, bookmarks or none. The shortcut list at the bottom right can be turned off. Click a site to open it, always in a new tab.
 
 ### Startup
 
-The start page, the last tabs and the start page, or only the last tabs. Saved per profile.
+The home page, the last tabs and the home page, or only the last tabs. Saved per profile.
 
 ## Downloads
 
@@ -226,7 +226,7 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Choose a command | `Ctrl+Shift+P` | `commands` |
 | Open a URL or search | `Ctrl+L` | `open` |
 | Choose a link on the page | `Ctrl+G` | `links` |
-| Open a new tab | `Ctrl+T` | `tab_new` |
+| Open home | `Ctrl+T` | `tab_new` |
 | Import passwords and bookmarks | None | `import` |
 | Open settings | `Ctrl+,` | `settings` |
 | Change theme (colors) | None | `themes` |

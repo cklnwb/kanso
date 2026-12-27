@@ -408,7 +408,7 @@ fn remove(apps: &mut Vec<App>, i: usize) {
 fn tear(apps: &mut Vec<App>, i: usize, id: TabId, p: POINT) {
     let size = apps[i].normal_size();
     let a = &mut apps[i];
-    let hwnd = if a.tabs.len() == 1 {
+    let hwnd = if a.listed().count() == 1 {
         unsafe {
             if IsZoomed(a.hwnd).as_bool() {
                 let _ = ShowWindow(a.hwnd, SW_RESTORE);
@@ -443,7 +443,7 @@ fn tear(apps: &mut Vec<App>, i: usize, id: TabId, p: POINT) {
 
 fn dock(apps: &mut Vec<App>, i: usize) {
     let hwnd = apps[i].hwnd;
-    if DRAG.get() != hwnd || apps[i].tabs.len() != 1 {
+    if DRAG.get() != hwnd || apps[i].listed().count() != 1 {
         return;
     }
     let p = cursor();
@@ -460,8 +460,12 @@ fn dock(apps: &mut Vec<App>, i: usize) {
     }
     let to = b.hwnd;
     let at = b.tab_rects(strip).into_iter().filter(|(_, r)| c.x >= r.x + r.w / 2).last();
-    let at = at.and_then(|(id, _)| b.tabs.iter().position(|t| t.id == id)).map_or(b.tab_row(strip).first, |k| k + 1);
-    let Some(t) = apps[i].tabs.pop() else { return };
+    let at = at.and_then(|(id, _)| b.tabs.iter().position(|t| t.id == id)).map_or_else(
+        || b.tab_row(strip).tabs.first().and_then(|f| b.tabs.iter().position(|t| t.id == f.0)).unwrap_or(b.tabs.len()),
+        |k| k + 1,
+    );
+    let Some(k) = apps[i].tabs.iter().position(|t| !t.blank()) else { return };
+    let t = apps[i].tabs.remove(k);
     let id = t.id;
     apps[j].adopt(t, at);
     remove(apps, i);
@@ -666,11 +670,14 @@ impl Tab {
     fn is_start(&self) -> bool {
         self.url.is_empty() && matches!(self.page, Page::None) && self.pending.is_none()
     }
+    fn blank(&self) -> bool {
+        self.is_start() && self.error.is_none()
+    }
     fn name(&self) -> &str {
         if !self.title.is_empty() {
             &self.title
         } else if self.url.is_empty() {
-            tr!("New tab", "新しいタブ", "新标签页")
+            tr!("Home", "ホーム", "主页")
         } else {
             search::pretty(&self.url)
         }
@@ -689,7 +696,7 @@ enum Hit {
     Tab(TabId),
     TabX(TabId),
     TabR(TabId),
-    TabNew,
+    Home,
     TabLeft,
     TabRight,
     TabMore,
@@ -806,6 +813,7 @@ struct App {
     marked: bool,
     book_rev: u32,
     tiles: Vec<(String, String)>,
+    home: TabId,
     tab_first: Cell<usize>,
     tab_shown: Cell<(TabId, usize)>,
     saved: Vec<(isize, Session)>,
@@ -1070,7 +1078,6 @@ struct TabRow {
     left: Option<Rc4>,
     right: Option<Rc4>,
     more: Option<Rc4>,
-    end: i32,
 }
 
 struct Areas {
@@ -1081,6 +1088,7 @@ struct Areas {
 }
 
 struct Bar {
+    home: Rc4,
     back: Rc4,
     forward: Rc4,
     tabs_x: i32,
@@ -1104,13 +1112,19 @@ fn center(r: Rc4, s: i32) -> Rc4 {
 impl App {
     #[allow(clippy::too_many_arguments)]
     unsafe fn make(
-        hwnd: HWND, profile: Profile, store: Store, cfg: Config, keys: Rc<KeyMap>, theme: String, ses: &Session, tabs: Vec<Tab>, layout: Option<Node>,
+        hwnd: HWND, profile: Profile, store: Store, cfg: Config, keys: Rc<KeyMap>, theme: String, ses: &Session, mut tabs: Vec<Tab>, layout: Option<Node>,
     ) -> windows::core::Result<App> {
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
             let (colors, dark) = theme::colors(&theme, &cfg.theme);
             color_frame(hwnd, colors, dark);
-            let layout = layout.unwrap_or_else(|| Node::Leaf(tabs.last().expect("at least one tab is required").id));
+            let home = tabs.iter().find(|t| t.blank()).map(|t| t.id);
+            let layout = layout.or_else(|| tabs.last().map(|t| Node::Leaf(t.id)));
+            let home = home.unwrap_or_else(|| {
+                tabs.insert(0, Tab::new(next_id(), String::new(), String::new()));
+                tabs[0].id
+            });
+            let layout = layout.unwrap_or(Node::Leaf(home));
             let store_two_rows = store.two_rows();
             let focus = Some(ses.focus).filter(|f| layout.contains(*f)).unwrap_or_else(|| layout.leaves()[0]);
             let icons = Icons::new(store.dir.join("icons"));
@@ -1171,6 +1185,7 @@ impl App {
                 marked: false,
                 book_rev: u32::MAX,
                 tiles: vec![],
+                home,
                 tab_first: Cell::new(0),
                 tab_shown: Cell::new((0, 0)),
                 saved: vec![],
@@ -1209,7 +1224,7 @@ impl App {
             if self.layout.leaves().len() > 1 {
                 self.remove_pane(id);
             } else {
-                let next = self.tabs.iter().filter(|t| t.id != id).max_by_key(|t| t.seen)?.id;
+                let next = self.recent(id);
                 self.layout.replace(id, next);
                 self.focus_pane(next);
             }
@@ -1271,7 +1286,7 @@ impl App {
         let (Hit::Tab(id), Some(from)) = (self.press, self.grip) else { return false };
         let (c, row, m) = (self.client(), self.rows(self.areas().strip).0, self.bar.lh);
         let out = y < row.y - m || y >= row.y + row.h + m || x < -m || x >= c.w + m;
-        let whole = self.tabs.len() == 1 && (x - from.0).abs().max((y - from.1).abs()) > m / 2 && !unsafe { IsZoomed(self.hwnd) }.as_bool();
+        let whole = self.listed().count() == 1 && (x - from.0).abs().max((y - from.1).abs()) > m / 2 && !unsafe { IsZoomed(self.hwnd) }.as_bool();
         if !(out || whole) || self.fullscreen.is_some() {
             return false;
         }
@@ -1343,41 +1358,40 @@ impl App {
 
     fn tab_row(&self, s: Rc4) -> TabRow {
         let lh = self.bar.lh;
-        let (x0, x1) = if self.stacked() {
-            (s.x + self.bar.cw / 2, self.caption_buttons(s)[0].1.x)
-        } else {
-            let b = self.bar_rects(s);
-            (b.tabs_x, b.address.x)
-        };
+        let b = self.bar_rects(s);
+        let (x0, x1) = if self.stacked() { (b.home.x + b.home.w + self.bar.cw / 4, self.caption_buttons(s)[0].1.x) } else { (b.tabs_x, b.address.x) };
         let s = self.rows(s).0;
-        let (all, mode, gap) = (self.tabs.len(), self.cfg.general.tabs(), lh / 5);
-        let avail = (x1 - x0 - lh * 7 / 2).max(0);
-        let focus = self.tabs.iter().position(|t| t.id == self.focus).unwrap_or(0);
+        let list: Vec<&Tab> = self.listed().collect();
+        if list.is_empty() {
+            return TabRow { tabs: vec![], first: 0, left: None, right: None, more: None };
+        }
+        let (all, mode, gap) = (list.len(), self.cfg.general.tabs(), lh / 5);
+        let avail = (x1 - x0 - lh * 2).max(0);
+        let focus = list.iter().position(|t| t.id == self.focus);
         let at = |x: i32, w: i32| Rc4 { x, y: s.y + gap, w, h: s.h - 2 * gap };
         let paged = matches!(mode, 1 | 2) && avail / (all.max(1) as i32) < lh * 3;
         let (first, n, full, small) = if paged {
             let room = (avail - if mode == 1 { lh * 5 / 2 } else { lh * 2 }).max(0);
             let count = tab_page(all, 0, None, room, lh).1;
             let seen = self.tab_shown.replace((self.focus, count)) == (self.focus, count);
-            let (first, n, w) = tab_page(all, self.tab_first.get(), (!seen).then_some(focus), room, lh);
+            let (first, n, w) = tab_page(all, self.tab_first.get(), focus.filter(|_| !seen), room, lh);
             self.tab_first.set(first);
             (first, n, w, w)
         } else {
             self.tab_shown.set((0, 0));
-            tab_widths(all, focus, avail, lh)
+            tab_widths(all, focus.unwrap_or(0), avail, lh)
         };
         let arrow = lh * 5 / 4;
         let scroll = paged && mode == 1;
         let mut x = x0 + if scroll { arrow } else { 0 };
         let mut tabs = vec![];
-        for t in &self.tabs[first..first + n] {
+        for t in &list[first..first + n] {
             let r = at(x, if t.id == self.focus { full } else { small });
             x += r.w;
             tabs.push((t.id, r));
         }
-        let end = x + if scroll { arrow } else { 0 };
-        let more = (paged && mode == 2).then(|| at(end + lh * 7 / 4, lh * 7 / 4));
-        TabRow { tabs, first, left: scroll.then(|| at(x0, arrow)), right: scroll.then(|| at(x, arrow)), more, end }
+        let more = (paged && mode == 2).then(|| at(x + lh / 4, lh * 7 / 4));
+        TabRow { tabs, first, left: scroll.then(|| at(x0, arrow)), right: scroll.then(|| at(x, arrow)), more }
     }
 
     fn turn_tabs(&mut self, by: i32) {
@@ -1394,7 +1408,7 @@ impl App {
         let strip = self.areas().strip;
         let row = self.tab_row(strip);
         let Some(r) = row.more else { return };
-        let hidden: Vec<&Tab> = self.tabs.iter().filter(|t| !row.tabs.iter().any(|s| s.0 == t.id)).collect();
+        let hidden: Vec<&Tab> = self.listed().filter(|t| !row.tabs.iter().any(|s| s.0 == t.id)).collect();
         let mut items: Vec<Item> = hidden.iter().take(TAB_MENU).map(|t| {
             let mut name: String = t.name().chars().take(40).collect();
             if t.name().chars().count() > 40 {
@@ -1432,14 +1446,6 @@ impl App {
         }
     }
 
-    fn tab_new_rect(&self, s: Rc4) -> Rc4 {
-        let lh = self.bar.lh;
-        let (w, gap) = (lh * 3 / 2, lh / 5);
-        let end = self.tab_row(s).end;
-        let s = self.rows(s).0;
-        Rc4 { x: end + lh / 6, y: s.y + gap, w, h: s.h - 2 * gap }
-    }
-
     fn tab_x(&self, id: TabId, r: Rc4) -> Option<Rc4> {
         let lh = self.bar.lh;
         (r.w > lh * 4 || id == self.focus).then(|| {
@@ -1468,12 +1474,15 @@ impl App {
         let (cw, lh) = (self.bar.cw, self.bar.lh);
         let s = lh * 4 / 3;
         let y = b.y + (b.h - s) / 2;
+        let top = self.rows(strip).0;
+        let k = !two as i32;
         let left = |i: i32| Rc4 { x: b.x + cw / 2 + i * (s + cw / 4), y, w: s, h: s };
         let (can_back, can_forward) = self.can_move();
         let hide = |r: Rc4, on: bool| if on { r } else { Rc4 { w: 0, ..r } };
         let (f, r) = (can_back as i32, can_back as i32 + can_forward as i32);
-        let (back, forward) = (hide(left(0), can_back), hide(left(f), can_forward));
-        let tabs_x = left(r).x + cw / 4;
+        let (back, forward) = (hide(left(k), can_back), hide(left(k + f), can_forward));
+        let home = Rc4 { y: top.y + (top.h - s) / 2, ..left(0) };
+        let tabs_x = left(k + r).x + cw / 4;
         let end = if two { b.x + b.w } else { self.caption_buttons(strip)[0].1.x };
         let menu = Rc4 { x: end - s - cw / 2, y, w: s, h: s };
         let profile = Rc4 { x: menu.x - s - cw / 4, ..menu };
@@ -1486,15 +1495,17 @@ impl App {
         let ram = Rc4 { x: pins.first().map_or(ext.x, |p| p.x) - rw, w: rw, ..menu };
         let (x0, x1) = (tabs_x, ram.x - cw);
         let g = lh / 6;
+        let gone = self.focused().blank();
         let want = if self.addr.open { 60 * cw } else { (b.w * 2 / 25).max(30 * cw) };
-        let (x, w) = if two { middle(b.x, b.w, x0, x1, 60 * cw) } else { side(x1, want.min(x1 - x0 - lh * 7)) };
+        let (x, w) = if two { middle(b.x, b.w, x0, x1, 50 * cw) } else { side(x1, want.min(x1 - x0 - lh * 7)) };
+        let (x, w) = if gone { (x1, 0) } else { (x, w) };
         let address = Rc4 { x, y: b.y + g, w, h: (b.h - 1 - 2 * g).max(0) };
-        let i = if self.addr.open { 0 } else { lh * 7 / 6 };
+        let i = if self.addr.open || gone { 0 } else { lh * 7 / 6 };
         let star = Rc4 { x: x + w - i - cw / 2, w: i, ..address };
         let v = if video::is_video(&self.focused().url) { i } else { 0 };
         let video = Rc4 { x: star.x - v, w: v, ..star };
         let key = Rc4 { x: video.x - i, ..star };
-        Bar { back, forward, tabs_x, address, star, video, key, ram, ext, pins, downloads, books, profile, menu }
+        Bar { home, back, forward, tabs_x, address, star, video, key, ram, ext, pins, downloads, books, profile, menu }
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
@@ -1516,14 +1527,11 @@ impl App {
                 return Hit::Pin(i);
             }
             let list = [
-                (b.back, Hit::Back), (b.forward, Hit::Forward), (b.star, Hit::Star), (b.video, Hit::Video),
+                (b.home, Hit::Home), (b.back, Hit::Back), (b.forward, Hit::Forward), (b.star, Hit::Star), (b.video, Hit::Video),
                 (b.address, Hit::Address), (b.ext, Hit::Ext), (b.downloads, Hit::Downloads), (b.books, Hit::Books), (b.profile, Hit::Profile), (b.menu, Hit::Menu),
             ];
             if let Some(i) = list.iter().find(|i| on(&i.0)) {
                 return i.1;
-            }
-            if on(&self.tab_new_rect(a.strip)) {
-                return Hit::TabNew;
             }
             let row = self.tab_row(a.strip);
             for (r, h) in [(row.left, Hit::TabLeft), (row.right, Hit::TabRight), (row.more, Hit::TabMore)] {
@@ -1566,9 +1574,13 @@ impl App {
         }
         if let Some((id, r)) = self.layout.rects(a.panes).into_iter().find(|(_, r)| r.contains(x, y))
             && self.tab(id).is_some_and(|t| t.is_start() && t.error.is_none())
-            && let Some(i) = self.site_rects(self.inner(r)).iter().position(|r| r.contains(x, y))
         {
-            return Hit::Site(id, i);
+            if id == self.focus && self.start_box(self.inner(r)).contains(x, y) {
+                return Hit::Address;
+            }
+            if let Some(i) = self.site_rects(self.inner(r)).iter().position(|r| r.contains(x, y)) {
+                return Hit::Site(id, i);
+            }
         }
         Hit::None
     }
@@ -1603,7 +1615,7 @@ impl App {
             self.load_sites();
         }
         let id = next_id();
-        let at = self.tabs.iter().position(|t| t.id == self.focus).map_or(self.tabs.len(), |i| i + 1);
+        let at = self.tabs.iter().position(|t| t.id == self.focus && t.id != self.home).map_or(self.tabs.len(), |i| i + 1);
         self.tabs.insert(at, Tab::new(id, url, title));
         self.save = true;
         id
@@ -1632,15 +1644,29 @@ impl App {
             return;
         }
         if !self.layout.contains(id) {
-            let old = self.focus;
-            self.layout.replace(old, id);
-            if self.is_split() && self.tab(old).is_some_and(|t| t.is_start()) {
-                self.drop_tab(old);
-            }
+            self.layout.replace(self.focus, id);
         }
         self.focus_pane(id);
         self.addr_left = false;
         self.arrange();
+    }
+
+    fn listed(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(|t| !t.blank())
+    }
+
+    fn recent(&self, not: TabId) -> TabId {
+        self.listed().filter(|t| t.id != not).max_by_key(|t| t.seen).map_or(self.home, |t| t.id)
+    }
+
+    fn tidy(&mut self) {
+        let (home, focus) = (self.home, self.focus);
+        if !self.is_split() && focus != home && self.tab(focus).is_some_and(|t| t.blank()) {
+            self.layout.replace(focus, home);
+            self.focus_pane(home);
+        }
+        let old: Vec<TabId> = self.tabs.iter().filter(|t| t.blank() && t.id != home && !self.layout.contains(t.id)).map(|t| t.id).collect();
+        old.into_iter().for_each(|id| self.drop_tab(id));
     }
 
     fn tab_at(&self, x: i32, y: i32) -> Option<TabId> {
@@ -1655,6 +1681,9 @@ impl App {
             self.addr_left = false;
         }
         self.focus = id;
+        if id == self.home {
+            self.load_sites();
+        }
         self.clock += 1;
         let c = self.clock;
         if let Some(t) = self.tab_mut(id) {
@@ -1680,13 +1709,14 @@ impl App {
             if self.layout.leaves().len() > 1 {
                 self.remove_pane(id);
             } else {
-                let next = self.tabs.iter().filter(|t| t.id != id).max_by_key(|t| t.seen).map(|t| t.id);
-                let next = next.unwrap_or_else(|| self.add_tab(String::new(), String::new()));
+                let next = self.recent(id);
                 self.layout.replace(id, next);
                 self.focus_pane(next);
             }
         }
-        self.drop_tab(id);
+        if id != self.home {
+            self.drop_tab(id);
+        }
         self.arrange();
         self.focus_page();
     }
@@ -1712,21 +1742,14 @@ impl App {
     }
 
     fn open(&mut self, url: String, how: How) {
-        match how {
-            How::Split => {
-                if !self.focused().is_start() {
-                    self.split(Axis::Row);
-                }
-            }
-            How::Tab => {
-                if !self.focused().is_start() {
-                    let id = self.add_tab(url, String::new());
-                    self.show_tab(id);
-                    self.focus_page();
-                    return;
-                }
-            }
-            How::Here => {}
+        let start = self.focused().is_start();
+        if self.focus == self.home || how == How::Tab && !start {
+            let id = self.add_tab(url, String::new());
+            self.show_tab(id);
+            return self.focus_page();
+        }
+        if how == How::Split && !start {
+            self.split(Axis::Row);
         }
         let id = self.focus;
         self.go(id, url);
@@ -2019,9 +2042,33 @@ impl App {
         }
     }
 
+    fn start_box(&self, r: Rc4) -> Rc4 {
+        let f = &self.pal_font;
+        let w = (r.w - 2 * f.lh).clamp(0, f.lh * 20);
+        Rc4 { x: r.x + (r.w - w) / 2, y: r.y + r.h / 7, w, h: f.lh * 2 }
+    }
+
+    fn page_box(&self) -> Option<Rc4> {
+        if self.page_full.is_some() || !self.focused().blank() {
+            return None;
+        }
+        let r = self.layout.rects(self.areas().panes).into_iter().find(|r| r.0 == self.focus)?.1;
+        Some(self.start_box(self.inner(r)))
+    }
+
+    fn address(&self) -> (Rc4, &Font) {
+        match self.page_box() {
+            Some(r) => (Rc4 { x: r.x + self.pal_font.lh, w: (r.w - 2 * self.pal_font.lh).max(0), ..r }, &self.pal_font),
+            None => {
+                let (r, cw) = (self.bar_rects(self.areas().strip).address, self.bar.cw);
+                (Rc4 { x: r.x + cw * 3 / 2, w: (r.w - 3 * cw).max(0), ..r }, &self.bar)
+            }
+        }
+    }
+
     fn place_addr(&self) {
-        let (r, cw) = (self.bar_rects(self.areas().strip).address, self.bar.cw);
-        self.addr.place(Rc4 { x: r.x + cw * 3 / 2, w: (r.w - 3 * cw).max(0), ..r }, &self.bar);
+        let (r, f) = self.address();
+        self.addr.place(r, f);
     }
 
     fn open_addr(&mut self, text: &str) {
@@ -2054,6 +2101,7 @@ impl App {
     }
 
     fn arrange(&mut self) {
+        self.tidy();
         self.place_addr();
         let area = self.areas().panes;
         let full = self.page_full;
@@ -2121,7 +2169,7 @@ impl App {
     }
 
     fn wants_addr(&self) -> bool {
-        !self.addr_left && self.focused().is_start() && self.fullscreen.is_none() && self.page_full.is_none()
+        !self.addr_left && self.focused().blank() && self.page_full.is_none()
     }
 
     fn focus_page(&mut self) {
@@ -2203,7 +2251,8 @@ impl App {
         let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
         let row = self.tab_row(s);
         let on = |h: Hit| self.hot == h;
-        let last = row.first + row.tabs.len() >= self.tabs.len();
+        let all = self.listed().count();
+        let last = row.first + row.tabs.len() >= all;
         for (r, h, g, can) in [(row.left, Hit::TabLeft, "\u{E76B}", row.first > 0), (row.right, Hit::TabRight, "\u{E76C}", !last)] {
             let Some(r) = r else { continue };
             if can && on(h) {
@@ -2213,7 +2262,7 @@ impl App {
         }
         if let Some(r) = row.more {
             p.pill(r, if on(Hit::TabMore) { c.line } else { c.bar });
-            p.text_center(r, &format!("+{}", self.tabs.len() - row.tabs.len()), c.text);
+            p.text_center(r, &format!("+{}", all - row.tabs.len()), c.text);
         }
         for (id, slot) in row.tabs {
             let Some(t) = self.tab(id) else { continue };
@@ -2260,7 +2309,12 @@ impl App {
                 p.text(Rc4 { x, w: end - x, ..r }, t.name(), if awake { c.text } else { c.dim });
             }
         }
-        icons::draw_sized(p, self.tab_new_rect(s), Shape::Plus, if on(Hit::TabNew) { c.text } else { c.dim }, lh * 3 / 5);
+        let h = self.bar_rects(s).home;
+        let here = self.focus == self.home;
+        if here || on(Hit::Home) {
+            p.pill(h, if here { c.tab } else { c.bar });
+        }
+        icons::draw(p, h, Shape::Home, if here { c.accent } else { c.text });
         let max = if unsafe { IsZoomed(self.hwnd) }.as_bool() { "\u{E923}" } else { "\u{E922}" };
         for ((h, r), g) in self.caption_buttons(s).into_iter().zip(["\u{E921}", max, "\u{E8BB}"]) {
             if on(h) {
@@ -2301,12 +2355,14 @@ impl App {
         if let Some(m) = self.ram.filter(|_| b.ram.w > 0) {
             p.text_right(Rc4 { w: b.ram.w - cw, ..b.ram }, &format!("{} MB", m / 1_048_576), c.dim);
         }
-        p.pill(b.address, if self.hot == Hit::Address && !self.addr.open { mix(c.bar, c.text, 0.06) } else { c.bar });
+        if b.address.w > 0 {
+            p.pill(b.address, if self.hot == Hit::Address && !self.addr.open { mix(c.bar, c.text, 0.06) } else { c.bar });
+        }
         let dot = center(b.profile, p.f.lh);
         p.round(dot, dot.w, profile_color(&self.profile));
         let head: String = self.profile.name.chars().take(1).collect();
         p.text_center(dot, &head, [0xFF; 3]);
-        if self.addr.open {
+        if self.addr.open || b.address.w == 0 {
             return;
         }
         let mut l = Rc4 { x: b.address.x + cw * 3 / 2, w: b.address.w - 3 * cw, ..b.address };
@@ -2348,7 +2404,7 @@ impl App {
             p.text(l, s, c.accent);
         } else if t.url.is_empty() {
             let s = tr!("Search or enter URL", "検索・URL", "搜索或输入网址");
-            self.draw_address(p, b.address, l, Some(("\u{E721}", c.dim)), ["", "", s]);
+            self.draw_address(p, l, Some(("\u{E721}", c.dim)), ["", "", s]);
         } else {
             let (head, rest) = t.url.split_at(t.url.find("://").map_or(0, |i| i + 3));
             let host = search::host(&t.url);
@@ -2358,15 +2414,14 @@ impl App {
             let safe = head.eq_ignore_ascii_case("https://");
             let mark = if safe { Some(("\u{E72E}", c.dim)) } else { (t.warn.is_none() && secure::is_plain(&t.url)).then_some(("\u{E785}", c.accent)) };
             let (site, path) = if at == 0 { (path, "") } else { (site, path) };
-            self.draw_address(p, b.address, l, mark, [if safe { "" } else { head }, site, path]);
+            self.draw_address(p, l, mark, [if safe { "" } else { head }, site, path]);
         }
     }
 
-    fn draw_address(&self, p: &Painter, all: Rc4, l: Rc4, mark: Option<(&str, [u8; 3])>, [head, site, path]: [&str; 3]) {
+    fn draw_address(&self, p: &Painter, l: Rc4, mark: Option<(&str, [u8; 3])>, [head, site, path]: [&str; 3]) {
         let (c, cw, s) = (p.c, p.f.cw, p.f.lh * 4 / 5);
         let icon = if mark.is_some() { s + cw / 2 } else { 0 };
-        let w = icon + p.width(head) + p.width(site) + p.width(path);
-        let mut x = (all.x + (all.w - w) / 2).min(l.x + l.w - w).max(l.x);
+        let mut x = l.x;
         let end = l.x + l.w;
         if let Some((g, col)) = mark {
             p.glyph(Rc4 { x, y: l.y + (l.h - s) / 2, w: s, h: s }, g, col, true);
@@ -2711,7 +2766,8 @@ impl App {
         let lh = self.pal_font.lh;
         let (w, h, g) = (lh * 6, lh * 4, lh / 3);
         let cols = ((r.w - 2 * lh + g) / (w + g)).clamp(0, 4).min(self.tiles.len() as i32);
-        let top = r.y + r.h / 5;
+        let q = self.start_box(r);
+        let top = q.y + q.h + lh;
         let rows = (r.y + r.h - top + g) / (h + g);
         if cols == 0 {
             return vec![];
@@ -2972,8 +3028,16 @@ impl App {
             p.text(line(0), tr!("Loading", "読み込んでいます", "正在加载"), p.c.dim);
             return;
         }
-        if self.addr.open && t.id == self.focus && let Some((s, _)) = &self.notice {
+        if t.id == self.focus && let Some((s, _)) = &self.notice {
             p.text(line(0), s, p.c.accent);
+        }
+        let (q, f) = (self.start_box(r), &self.pal_font);
+        let mine = t.id == self.focus;
+        p.pill(q, if mine && self.hot == Hit::Address && !self.addr.open { mix(p.c.bar, p.c.text, 0.06) } else { p.c.bar });
+        if !(mine && self.addr.open) {
+            p.with_font(f, |p| {
+                p.text(Rc4 { x: q.x + f.lh, w: q.w - 2 * f.lh, ..q }, tr!("Search or enter URL", "検索・URL", "搜索或输入网址"), p.c.dim);
+            });
         }
         let sites = self.site_rects(r);
         for (i, (q, (url, name))) in sites.iter().zip(&self.tiles).enumerate() {
@@ -3053,7 +3117,7 @@ impl App {
             Item::new(icon, lang::pick(*name), "", Kind::Sub(list.iter().map(|a| act("", *a)).collect()))
         };
         let items = vec![
-            named("\u{E710}", tr!("New tab", "新しいタブ", "新标签页"), TabNew),
+            named("\u{E80F}", tr!("Home", "ホーム", "主页"), TabNew),
             named("\u{E7A7}", tr!("Reopen closed tab", "閉じたタブを開き直す", "重新打开关闭的标签页"), TabReopen),
             Item::line(),
             Item::new("\u{E71E}", tr!("Zoom", "ズーム", "缩放"), "", Kind::Zoom(self.zoom_text())),
@@ -3491,12 +3555,12 @@ impl App {
             row(
                 Id::Startup, tr!("Open at startup", "起動したときに開くもの", "启动时打开"), tr!("Applies to this profile only", "このプロファイルだけの設定", "仅适用于此用户配置"),
                 Choice(
-                    [tr!("Start page", "スタートだけ", "仅起始页"), tr!("Last tabs and start page", "前のタブとスタート", "上次的标签页和起始页"), tr!("Last tabs", "前のタブだけ", "仅上次的标签页")].map(String::from).to_vec(),
+                    [tr!("Home", "ホームだけ", "仅主页"), tr!("Last tabs and home", "前のタブとホーム", "上次的标签页和主页"), tr!("Last tabs", "前のタブだけ", "仅上次的标签页")].map(String::from).to_vec(),
                     all.iter().position(|s| s.0 == startup).unwrap_or(0),
                 ),
             ),
-            row(Id::NewTab, tr!("Sites on the new tab page", "新しいタブに出すサイト", "新标签页上的网站"), "", Choice([tr!("None", "なし", "无"), tr!("Often visited", "よく見るサイト", "经常访问"), tr!("Bookmarks", "ブックマーク", "书签")].map(String::from).to_vec(), g.new_tab())),
-            row(Id::Shortcuts, tr!("Shortcuts on the new tab page", "新しいタブにショートカット一覧を出す", "在新标签页显示快捷键"), tr!("At the bottom right", "右下に並べる", "显示在右下角"), Switch(g.shortcuts)),
+            row(Id::NewTab, tr!("Sites on the home page", "ホームに出すサイト", "主页上的网站"), "", Choice([tr!("None", "なし", "无"), tr!("Often visited", "よく見るサイト", "经常访问"), tr!("Bookmarks", "ブックマーク", "书签")].map(String::from).to_vec(), g.new_tab())),
+            row(Id::Shortcuts, tr!("Shortcuts on the home page", "ホームにショートカット一覧を出す", "在主页显示快捷键"), tr!("At the bottom right", "右下に並べる", "显示在右下角"), Switch(g.shortcuts)),
             row(Id::AskProfile, tr!("Choose a profile at every startup", "起動するたびにプロファイルを選ぶ", "每次启动时选择用户配置"), tr!("When off, the last one opens right away", "オフなら、最後に使ったものをすぐ開く", "关闭时直接打开上次使用的配置"), Switch(self.store.ask_profile())),
         ];
         let mut safe = vec![
@@ -3873,15 +3937,14 @@ impl App {
             Commands => self.show_palette(Mode::Commands, ""),
             Open => {
                 let u = self.focused().url.clone();
-                if self.fullscreen.is_some() || self.page_full.is_some() {
+                if self.page_box().is_none() && (self.fullscreen.is_some() || self.page_full.is_some()) {
                     self.show_palette(Mode::Open, &u);
                 } else {
                     self.open_addr(&u);
                 }
             }
             TabNew => {
-                let id = self.add_tab(String::new(), String::new());
-                self.show_tab(id);
+                self.show_tab(self.home);
                 self.focus_page();
             }
             Links => self.show_palette(Mode::Links, ""),
@@ -3968,15 +4031,22 @@ impl App {
                 None => self.say(tr!("No closed tab to reopen", "開き直せるタブがありません", "没有可以重新打开的标签页")),
             },
             TabNext | TabPrev => {
-                let n = self.tabs.len();
-                let i = self.tabs.iter().position(|t| t.id == self.focus).unwrap_or(0);
-                let j = if a == TabNext { (i + 1) % n } else { (i + n - 1) % n };
-                self.show_tab(self.tabs[j].id);
+                let ids: Vec<TabId> = self.listed().map(|t| t.id).collect();
+                let n = ids.len();
+                if n == 0 {
+                    return;
+                }
+                let j = match (ids.iter().position(|i| *i == self.focus), a == TabNext) {
+                    (Some(i), true) => (i + 1) % n,
+                    (Some(i), false) => (i + n - 1) % n,
+                    (None, next) => if next { 0 } else { n - 1 },
+                };
+                self.show_tab(ids[j]);
                 self.focus_page();
             }
             Tab1 | Tab2 | Tab3 | Tab4 | Tab5 | Tab6 | Tab7 | Tab8 | Tab9 => {
-                let i = if a == Tab9 { self.tabs.len() - 1 } else { a as usize - Tab1 as usize };
-                if let Some(id) = self.tabs.get(i).map(|t| t.id) {
+                let id = if a == Tab9 { self.listed().last() } else { self.listed().nth(a as usize - Tab1 as usize) }.map(|t| t.id);
+                if let Some(id) = id {
                     self.show_tab(id);
                     self.focus_page();
                 }
@@ -4005,9 +4075,6 @@ impl App {
                 if self.layout.leaves().len() > 1 {
                     let id = self.focus;
                     self.remove_pane(id);
-                    if self.tab(id).is_some_and(|t| t.is_start()) {
-                        self.drop_tab(id);
-                    }
                     self.arrange();
                     self.focus_page();
                 }
@@ -4454,7 +4521,7 @@ impl App {
                     if !self.focused().is_start() || c == b' ' as u16 {
                         return;
                     }
-                    if self.fullscreen.is_none() {
+                    if self.fullscreen.is_none() || self.page_box().is_some() {
                         if !self.addr.open {
                             self.open_addr("");
                         }
@@ -4647,7 +4714,7 @@ impl App {
                         return self.mark_menu(self.links(&self.store.bookmarks[n..]), None);
                     }
                     Hit::TabX(id) => self.close_tab(id),
-                    Hit::TabNew => self.act(Action::TabNew),
+                    Hit::Home => self.act(Action::TabNew),
                     Hit::TabLeft | Hit::TabRight => {
                         let n = (self.tab_rects(self.areas().strip).len() as i32 - 1).max(1);
                         self.turn_tabs(if h == Hit::TabLeft { -n } else { n });
@@ -4783,7 +4850,7 @@ impl App {
                 self.clamp_books();
                 self.redraw();
             }
-            Ev::Wheel(d) if self.cfg.general.tabs() == 1 && matches!(self.hot, Hit::Tab(_) | Hit::TabX(_) | Hit::TabR(_) | Hit::TabNew | Hit::TabLeft | Hit::TabRight) => {
+            Ev::Wheel(d) if self.cfg.general.tabs() == 1 && matches!(self.hot, Hit::Tab(_) | Hit::TabX(_) | Hit::TabR(_) | Hit::TabLeft | Hit::TabRight) => {
                 self.turn_tabs(if d > 0 { -2 } else { 2 });
             }
             Ev::Wheel(_) => {}
@@ -5088,8 +5155,8 @@ fn release_unused(pid: u32) -> bool {
 fn place_ime(hwnd: HWND) {
     use windows::Win32::UI::Input::Ime::*;
     let at = with(hwnd, |a| {
-        let r = a.bar_rects(a.areas().strip).address;
-        POINT { x: r.x + a.font.cw * 3 / 2, y: r.y + (r.h - a.font.th) / 2 }
+        let (r, f) = a.address();
+        POINT { x: r.x, y: r.y + (r.h - f.th) / 2 }
     });
     let Some(p) = at else { return };
     unsafe {
@@ -5160,7 +5227,7 @@ fn side(end: i32, w: i32) -> (i32, i32) {
 }
 
 fn middle(x: i32, w: i32, from: i32, to: i32, least: i32) -> (i32, i32) {
-    let n = (w / 2).max(least).min(to - from).max(0);
+    let n = (w / 3).max(least).min(to - from).max(0);
     ((x + (w - n) / 2).min(to - n).max(from), n)
 }
 
@@ -5717,8 +5784,8 @@ mod tests {
 
     #[test]
     fn address_is_in_the_middle() {
-        assert_eq!(middle(0, 1000, 50, 800, 240), (250, 500));
-        assert_eq!(middle(0, 1000, 50, 700, 240), (200, 500));
+        assert_eq!(middle(0, 1200, 50, 1000, 240), (400, 400));
+        assert_eq!(middle(0, 1200, 50, 700, 240), (300, 400));
         assert_eq!(middle(0, 400, 50, 250, 240), (50, 200));
         assert_eq!(middle(0, 200, 150, 50, 240).1, 0);
     }

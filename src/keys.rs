@@ -25,7 +25,7 @@ actions! {
     Commands "commands" "Ctrl+Shift+P" ["Choose a command", "コマンドを選ぶ", "选择命令"]
     Open "open" "Ctrl+L" ["Open a URL or search", "URLを開く・検索する", "打开网址或搜索"]
     Links "links" "Ctrl+G" ["Choose a link on the page", "ページ内のリンクを選ぶ", "选择页面中的链接"]
-    TabNew "tab_new" "Ctrl+T" ["Open a new tab", "新しいタブを開く", "打开新标签页"]
+    TabNew "tab_new" "Ctrl+T" ["Open home", "ホームを開く", "打开主页"]
     Import "import" "" ["Import passwords and bookmarks", "パスワード・ブックマークを取り込む（インポート）", "导入密码和书签"]
     Settings "settings" "Ctrl+," ["Open settings", "設定を開く", "打开设置"]
     Themes "themes" "" ["Change theme (colors)", "テーマ（配色）を変える", "更换主题（配色）"]

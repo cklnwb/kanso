@@ -25,9 +25,9 @@ warn_http = true
 restore = true
 # Install new versions of Kanso automatically
 auto_update = true
-# Sites on the new tab page: "none", "history" (often visited) or "bookmarks"
+# Sites on the home page: "none", "history" (often visited) or "bookmarks"
 new_tab = "none"
-# List keyboard shortcuts on the new tab page
+# List keyboard shortcuts on the home page
 shortcuts = true
 # When there are many tabs: "shrink", "scroll" (keep them easy to click), "list" (the rest in a menu) or "float" (show the name under a tab)
 tabs = "shrink"
@@ -246,8 +246,8 @@ pub enum Startup {
 
 impl Startup {
     pub const ALL: [(Startup, &str, crate::lang::Text); 3] = [
-        (Startup::Start, "start", ["Open the start page only", "スタートだけを開く", "仅打开起始页"]),
-        (Startup::Both, "both", ["Open the last tabs and the start page", "前に開いていたタブとスタートを開く", "打开上次的标签页和起始页"]),
+        (Startup::Start, "start", ["Open the home page only", "ホームだけを開く", "仅打开主页"]),
+        (Startup::Both, "both", ["Open the last tabs and the home page", "前に開いていたタブとホームを開く", "打开上次的标签页和主页"]),
         (Startup::Tabs, "tabs", ["Open the last tabs only", "前に開いていたタブだけを開く", "仅打开上次的标签页"]),
     ];
 }
