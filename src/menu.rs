@@ -1,6 +1,6 @@
 use crate::app::{Ev, post_to};
 use crate::keys::Action;
-use crate::layout::Rc4;
+use crate::layout::{Rc4, TabId};
 use crate::ui::{Colors, Font, Painter, cref, paint, text_width};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ const CLASS: PCWSTR = w!("KansoMenu");
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pick {
     Act(Action),
+    Tab(TabId),
     Print,
     Quit,
     Zoom(i32),

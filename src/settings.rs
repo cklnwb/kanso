@@ -33,6 +33,7 @@ pub enum Id {
     FontSize,
     Size,
     Address,
+    Tabs,
     Marks,
     Dark,
     Browser,

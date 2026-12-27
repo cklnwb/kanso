@@ -4,7 +4,8 @@ use crate::favicon::Icons;
 use crate::secure::{self, Probe};
 use crate::keys::{Action, KeyMap};
 use crate::lang;
-use crate::layout::{Axis, Node, Rc4, Side, TabId, tab_widths};
+use crate::float;
+use crate::layout::{Axis, Node, Rc4, Side, TabId, tab_page, tab_widths};
 use crate::picker;
 use crate::settings;
 use crate::setup;
@@ -113,6 +114,7 @@ pub enum Ev {
     OpenMark(String, How),
     SearchText(Wid, String),
     Wheel(i32),
+    FloatClick(TabId, bool),
     Tick,
     Cover,
     LoadTick,
@@ -326,6 +328,7 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
     if fresh {
         apps[i].refresh_settings();
     }
+    apps[i].sync_float();
     if apps.len() > 1 && !quiet {
         share(apps, i, env);
     }
@@ -342,12 +345,12 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
 
 fn share(apps: &mut [App], i: usize, env: bool) {
     let a = &apps[i];
-    let page = (a.cfg.general.new_tab.clone(), a.cfg.general.shortcuts);
+    let page = (a.cfg.general.new_tab.clone(), a.cfg.general.shortcuts, a.cfg.general.tabs.clone());
     let (theme, font, two, marks, trying) = (a.theme.clone(), (a.font_name.clone(), a.font_size, a.ui_size), a.two_rows, a.marks, a.trying || a.trying_font);
     for j in (0..apps.len()).filter(|j| *j != i) {
         let g = &mut apps[j].cfg.general;
-        let paged = (&g.new_tab, g.shortcuts) != (&page.0, page.1);
-        (g.new_tab, g.shortcuts) = page.clone();
+        let paged = (&g.new_tab, g.shortcuts, &g.tabs) != (&page.0, page.1, &page.2);
+        (g.new_tab, g.shortcuts, g.tabs) = page.clone();
         let b = &apps[j];
         let (t, f, rows) = (!trying && b.theme != theme, !trying && (&b.font_name, b.font_size, b.ui_size) != (&font.0, font.1, font.2), b.two_rows != two || b.marks != marks);
         if !(t || f || rows || env || paged) {
@@ -457,7 +460,7 @@ fn dock(apps: &mut Vec<App>, i: usize) {
     }
     let to = b.hwnd;
     let at = b.tab_rects(strip).into_iter().filter(|(_, r)| c.x >= r.x + r.w / 2).last();
-    let at = at.and_then(|(id, _)| b.tabs.iter().position(|t| t.id == id)).map_or(0, |k| k + 1);
+    let at = at.and_then(|(id, _)| b.tabs.iter().position(|t| t.id == id)).map_or(b.tab_row(strip).first, |k| k + 1);
     let Some(t) = apps[i].tabs.pop() else { return };
     let id = t.id;
     apps[j].adopt(t, at);
@@ -608,6 +611,7 @@ const GIVE_IDLE: u32 = 3000;
 const SETTLE: u64 = 8;
 const AWAY_DISCARD: u64 = 120;
 const SITES: usize = 8;
+const TAB_MENU: usize = 25;
 const COVER_TIMER: usize = 3;
 const LOAD_TIMER: usize = 4;
 const LOAD_GIVE: u32 = 1000;
@@ -645,6 +649,7 @@ struct Tab {
     seen: u64,
     recorded: String,
     at: (String, i32),
+    unloaded: bool,
 }
 
 impl Tab {
@@ -652,7 +657,7 @@ impl Tab {
         Tab {
             id, generation: 0, url, title, page: Page::None, pending: None, loading: false, suspended: false,
             suspending: false, audio: false, dirty: false, downloads: 0, zoom: 1.0, icon: None, icon_png: vec![],
-            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0),
+            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0), unloaded: false,
         }
     }
     fn wid(&self) -> Wid {
@@ -685,6 +690,9 @@ enum Hit {
     TabX(TabId),
     TabR(TabId),
     TabNew,
+    TabLeft,
+    TabRight,
+    TabMore,
     Back,
     Forward,
     Address,
@@ -798,6 +806,8 @@ struct App {
     marked: bool,
     book_rev: u32,
     tiles: Vec<(String, String)>,
+    tab_first: Cell<usize>,
+    tab_shown: Cell<(TabId, usize)>,
     saved: Vec<(isize, Session)>,
     tear: Option<(TabId, POINT)>,
     grip: Option<(i32, i32)>,
@@ -956,7 +966,7 @@ fn restored(ses: &Session, seen: &mut HashSet<TabId>) -> (Vec<Tab>, Option<Node>
         .tabs
         .iter()
         .filter(|t| seen.insert(t.id))
-        .map(|t| Tab { at: (t.url.clone(), t.at), ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
+        .map(|t| Tab { at: (t.url.clone(), t.at), unloaded: true, ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
         .collect();
     let mut layout = ses.layout.clone();
     for id in ses.layout.iter().flat_map(|l| l.leaves()) {
@@ -1052,6 +1062,15 @@ unsafe fn start(profile: Profile, arg: Option<String>) -> windows::core::Result<
         }
         Ok(())
     }
+}
+
+struct TabRow {
+    tabs: Vec<(TabId, Rc4)>,
+    first: usize,
+    left: Option<Rc4>,
+    right: Option<Rc4>,
+    more: Option<Rc4>,
+    end: i32,
 }
 
 struct Areas {
@@ -1152,6 +1171,8 @@ impl App {
                 marked: false,
                 book_rev: u32::MAX,
                 tiles: vec![],
+                tab_first: Cell::new(0),
+                tab_shown: Cell::new((0, 0)),
                 saved: vec![],
                 tear: None,
                 grip: None,
@@ -1317,6 +1338,10 @@ impl App {
     }
 
     fn tab_rects(&self, s: Rc4) -> Vec<(TabId, Rc4)> {
+        self.tab_row(s).tabs
+    }
+
+    fn tab_row(&self, s: Rc4) -> TabRow {
         let lh = self.bar.lh;
         let (x0, x1) = if self.stacked() {
             (s.x + self.bar.cw / 2, self.caption_buttons(s)[0].1.x)
@@ -1325,32 +1350,99 @@ impl App {
             (b.tabs_x, b.address.x)
         };
         let s = self.rows(s).0;
+        let (all, mode, gap) = (self.tabs.len(), self.cfg.general.tabs(), lh / 5);
         let avail = (x1 - x0 - lh * 7 / 2).max(0);
         let focus = self.tabs.iter().position(|t| t.id == self.focus).unwrap_or(0);
-        let (first, n, full, small) = tab_widths(self.tabs.len(), focus, avail, lh);
-        let gap = lh / 5;
-        let mut x = x0;
-        self.tabs[first..first + n]
-            .iter()
-            .map(|t| {
-                let r = Rc4 { x, y: s.y + gap, w: if t.id == self.focus { full } else { small }, h: s.h - 2 * gap };
-                x += r.w;
-                (t.id, r)
-            })
-            .collect()
+        let at = |x: i32, w: i32| Rc4 { x, y: s.y + gap, w, h: s.h - 2 * gap };
+        let paged = matches!(mode, 1 | 2) && avail / (all.max(1) as i32) < lh * 3;
+        let (first, n, full, small) = if paged {
+            let room = (avail - if mode == 1 { lh * 5 / 2 } else { lh * 2 }).max(0);
+            let count = tab_page(all, 0, None, room, lh).1;
+            let seen = self.tab_shown.replace((self.focus, count)) == (self.focus, count);
+            let (first, n, w) = tab_page(all, self.tab_first.get(), (!seen).then_some(focus), room, lh);
+            self.tab_first.set(first);
+            (first, n, w, w)
+        } else {
+            self.tab_shown.set((0, 0));
+            tab_widths(all, focus, avail, lh)
+        };
+        let arrow = lh * 5 / 4;
+        let scroll = paged && mode == 1;
+        let mut x = x0 + if scroll { arrow } else { 0 };
+        let mut tabs = vec![];
+        for t in &self.tabs[first..first + n] {
+            let r = at(x, if t.id == self.focus { full } else { small });
+            x += r.w;
+            tabs.push((t.id, r));
+        }
+        let end = x + if scroll { arrow } else { 0 };
+        let more = (paged && mode == 2).then(|| at(end + lh * 7 / 4, lh * 7 / 4));
+        TabRow { tabs, first, left: scroll.then(|| at(x0, arrow)), right: scroll.then(|| at(x, arrow)), more, end }
+    }
+
+    fn turn_tabs(&mut self, by: i32) {
+        self.tab_first.set(self.tab_first.get().saturating_add_signed(by as isize));
+        post(Ev::MouseLeave);
+        self.redraw();
+    }
+
+    fn tab_menu(&mut self) {
+        use menu::{Item, Kind, Pick};
+        if menu::just_closed() {
+            return self.focus_page();
+        }
+        let strip = self.areas().strip;
+        let row = self.tab_row(strip);
+        let Some(r) = row.more else { return };
+        let hidden: Vec<&Tab> = self.tabs.iter().filter(|t| !row.tabs.iter().any(|s| s.0 == t.id)).collect();
+        let mut items: Vec<Item> = hidden.iter().take(TAB_MENU).map(|t| {
+            let mut name: String = t.name().chars().take(40).collect();
+            if t.name().chars().count() > 40 {
+                name.push('…');
+            }
+            Item::new("", &name, "", Kind::Do(Pick::Tab(t.id)))
+        }).collect();
+        if hidden.len() > TAB_MENU {
+            items.push(Item::line());
+            items.push(Item::new("", &trf!("Search all tabs ({} more)", "すべてのタブから探す（ほか {} 個）", "搜索所有标签页（另有 {} 个）", hidden.len() - TAB_MENU), self.keys.name(Action::Tabs), Kind::Do(Pick::Act(Action::Tabs))));
+        }
+        let mut at = POINT { x: r.x + r.w, y: r.y + r.h };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut at);
+        }
+        menu::open(self.hwnd, at, items, self.colors, Font::new(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96)));
+    }
+
+    fn sync_float(&self) {
+        let slot = match self.hot {
+            Hit::Tab(id) | Hit::TabX(id) | Hit::TabR(id) if self.cfg.general.tabs() == 3 && self.press == Hit::None && !self.minimized => {
+                let strip = self.areas().strip;
+                self.tab_rects(strip).into_iter().find(|t| t.0 == id && t.1.w < self.bar.lh * 7)
+            }
+            _ => None,
+        };
+        let Some((id, r)) = slot else { return float::hide(self.hwnd) };
+        let Some(t) = self.tab(id) else { return float::hide(self.hwnd) };
+        let mut at = POINT { x: r.x, y: r.y + r.h };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut at);
+        }
+        if !float::shows(self.hwnd, id, t.name(), at) {
+            float::show(self.hwnd, id, t.name(), at, self.colors, list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96)));
+        }
     }
 
     fn tab_new_rect(&self, s: Rc4) -> Rc4 {
         let lh = self.bar.lh;
         let (w, gap) = (lh * 3 / 2, lh / 5);
-        let end = self.tab_rects(s).last().map_or(s.x, |t| t.1.x + t.1.w);
+        let end = self.tab_row(s).end;
         let s = self.rows(s).0;
         Rc4 { x: end + lh / 6, y: s.y + gap, w, h: s.h - 2 * gap }
     }
 
     fn tab_x(&self, id: TabId, r: Rc4) -> Option<Rc4> {
         let lh = self.bar.lh;
-        (r.w > lh * 3 || id == self.focus).then(|| {
+        (r.w > lh * 4 || id == self.focus).then(|| {
             let s = lh * 5 / 6;
             Rc4 { x: r.x + r.w - s - lh / 4, y: r.y + (r.h - s) / 2, w: s, h: s }
         })
@@ -1433,7 +1525,13 @@ impl App {
             if on(&self.tab_new_rect(a.strip)) {
                 return Hit::TabNew;
             }
-            return self.tab_rects(a.strip).iter().find(|t| on(&t.1)).map_or(Hit::None, |&(id, r)| {
+            let row = self.tab_row(a.strip);
+            for (r, h) in [(row.left, Hit::TabLeft), (row.right, Hit::TabRight), (row.more, Hit::TabMore)] {
+                if r.is_some_and(|r| on(&r)) {
+                    return h;
+                }
+            }
+            return row.tabs.iter().find(|t| on(&t.1)).map_or(Hit::None, |&(id, r)| {
                 if self.tab_x(id, r).is_some_and(|r| r.contains(x, y)) {
                     Hit::TabX(id)
                 } else if self.tab_reload(id, r).is_some_and(|r| r.contains(x, y)) {
@@ -1651,6 +1749,7 @@ impl App {
         } else {
             t.title.clear();
         }
+        t.unloaded = false;
         t.url = url;
         self.save = true;
     }
@@ -1718,7 +1817,8 @@ impl App {
         }
         let keys = self.keys.clone();
         let back = self.cur(w).map(|t| t.at.clone()).filter(|a| a.1 > 0 && self.tab(w.0).is_some_and(|t| t.url == a.0));
-        let o = PageOptions { dark: self.page_scheme(), save_passwords: self.cfg.general.save_passwords, back };
+        let still = self.cur(w).and_then(|t| (std::mem::take(&mut t.unloaded) && video::plays(&t.url)).then(|| t.url.clone()));
+        let o = PageOptions { dark: self.page_scheme(), save_passwords: self.cfg.general.save_passwords, back, still };
         let size = self.inner(self.areas().panes);
         let hwnd = self.hwnd;
         let Some(t) = self.cur(w) else {
@@ -1769,6 +1869,7 @@ impl App {
             }
         }
         t.generation += 1;
+        t.unloaded = true;
         (t.warn, t.probing) = (None, None);
         t.loading = false;
         t.suspended = false;
@@ -2100,13 +2201,25 @@ impl App {
 
     fn draw_strip(&self, p: &Painter, s: Rc4) {
         let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
-        let tabs = self.tab_rects(s);
+        let row = self.tab_row(s);
         let on = |h: Hit| self.hot == h;
-        for (id, slot) in tabs {
+        let last = row.first + row.tabs.len() >= self.tabs.len();
+        for (r, h, g, can) in [(row.left, Hit::TabLeft, "\u{E76B}", row.first > 0), (row.right, Hit::TabRight, "\u{E76C}", !last)] {
+            let Some(r) = r else { continue };
+            if can && on(h) {
+                p.pill(r, c.bar);
+            }
+            p.glyph(r, g, if can { c.text } else { c.line }, true);
+        }
+        if let Some(r) = row.more {
+            p.pill(r, if on(Hit::TabMore) { c.line } else { c.bar });
+            p.text_center(r, &format!("+{}", self.tabs.len() - row.tabs.len()), c.text);
+        }
+        for (id, slot) in row.tabs {
             let Some(t) = self.tab(id) else { continue };
             let cur = id == self.focus;
             let over = on(Hit::Tab(id)) || on(Hit::TabX(id)) || on(Hit::TabR(id));
-            let roomy = slot.w > lh * 3;
+            let roomy = slot.w >= lh * 3;
             let r = Rc4 { x: slot.x + 2, w: slot.w - 4, ..slot };
             let d = lh * 2 / 3;
             if cur {
@@ -3346,6 +3459,16 @@ impl App {
             ),
             row(Id::Size, tr!("Interface size", "画面の大きさ", "界面大小"), tr!("Menus, lists and this window. The bars at the top stay the same", "メニュー・一覧・この設定画面。上のバーの大きさは変わらない", "菜单、列表和此设置窗口。顶部各栏大小不变"), Choice([tr!("Large", "大", "大"), tr!("Medium", "中", "中"), tr!("Small", "小", "小")].map(String::from).to_vec(), t.size())),
             row(Id::Address, tr!("Address bar position", "アドレスバーの場所", "地址栏位置"), "", Choice(vec![tr!("Beside the tabs", "タブの右横", "标签页右侧").into(), tr!("Below the tabs", "タブの下の段", "标签页下方").into()], self.two_rows as usize)),
+            row(
+                Id::Tabs, tr!("When there are many tabs", "タブが多いとき", "标签页较多时"),
+                [
+                    tr!("Tabs shrink until only the site icon is left", "サイトの印だけになるまで縮む", "缩小到只剩网站图标"),
+                    tr!("Tabs stay easy to click. Use the arrows or the mouse wheel for the rest", "押しやすい幅で止まる。残りは左右の矢印かホイールで送る", "保持易于点击的宽度，用箭头或滚轮查看其余标签页"),
+                    tr!("Tabs stay easy to click. Choose the rest from the “+” number", "押しやすい幅で止まる。残りは「+」の付いた数字から選ぶ", "保持易于点击的宽度，从“+”数字中选择其余标签页"),
+                    tr!("Tabs shrink. Point at one to show its name and × below", "縮んだタブにマウスを乗せると、名前と×が下に出る", "标签页会缩小，指向时在下方显示名称和 ×"),
+                ][g.tabs()],
+                Choice([tr!("Shrink", "縮める", "缩小"), tr!("Scroll", "横に送る", "滚动"), tr!("List", "一覧にまとめる", "列表"), tr!("Show name", "名前を浮かせる", "悬浮名称")].map(String::from).to_vec(), g.tabs()),
+            ),
             row(Id::Marks, tr!("Bookmarks toolbar", "ブックマークツールバー", "书签工具栏"), tr!("Show below the address bar", "アドレスバーの下に並べる", "显示在地址栏下方"), Switch(self.marks)),
             row(Id::Dark, tr!("Ask sites to use dark colors", "サイトも暗い配色にする", "让网站也使用深色"), tr!("When off, follows the Windows setting", "オフなら、Windows の設定に合わせる", "关闭时跟随 Windows 设置"), Switch(g.dark)),
         ];
@@ -3497,6 +3620,12 @@ impl App {
                 self.load_sites();
                 self.redraw();
                 self.store.set_config("general", "new_tab", &format!("\"{s}\""))
+            }
+            (Id::Tabs, Pick(i)) => {
+                let Some(s) = crate::store::General::TABS.get(i) else { return };
+                self.cfg.general.tabs = s.to_string();
+                self.redraw();
+                self.store.set_config("general", "tabs", &format!("\"{s}\""))
             }
             (Id::Shortcuts, Turn(_)) => {
                 self.cfg.general.shortcuts = on;
@@ -4519,6 +4648,11 @@ impl App {
                     }
                     Hit::TabX(id) => self.close_tab(id),
                     Hit::TabNew => self.act(Action::TabNew),
+                    Hit::TabLeft | Hit::TabRight => {
+                        let n = (self.tab_rects(self.areas().strip).len() as i32 - 1).max(1);
+                        self.turn_tabs(if h == Hit::TabLeft { -n } else { n });
+                    }
+                    Hit::TabMore => return self.tab_menu(),
                     Hit::Back => self.act(Action::Back),
                     Hit::Forward => self.act(Action::Forward),
                     Hit::TabR(id) if id == self.focus && !self.focused().loading => self.act(Action::Reload),
@@ -4600,6 +4734,9 @@ impl App {
                 let mut p = POINT::default();
                 let h = unsafe {
                     let _ = GetCursorPos(&mut p);
+                    if float::over(p) {
+                        return;
+                    }
                     let over = WindowFromPoint(p) == self.hwnd;
                     let _ = ScreenToClient(self.hwnd, &mut p);
                     if over { self.hit(p.x, p.y) } else { Hit::None }
@@ -4646,7 +4783,20 @@ impl App {
                 self.clamp_books();
                 self.redraw();
             }
+            Ev::Wheel(d) if self.cfg.general.tabs() == 1 && matches!(self.hot, Hit::Tab(_) | Hit::TabX(_) | Hit::TabR(_) | Hit::TabNew | Hit::TabLeft | Hit::TabRight) => {
+                self.turn_tabs(if d > 0 { -2 } else { 2 });
+            }
             Ev::Wheel(_) => {}
+            Ev::FloatClick(id, shut) => {
+                self.hot = Hit::None;
+                if shut {
+                    self.close_tab(id);
+                } else {
+                    self.show_tab(id);
+                }
+                self.focus_page();
+                self.redraw();
+            }
             Ev::Tick => {
                 self.check_covered();
                 self.measure_ram();
@@ -4673,6 +4823,11 @@ impl App {
                 use menu::Pick;
                 match p {
                     Pick::Act(a) => return self.act(a),
+                    Pick::Tab(id) => {
+                        self.show_tab(id);
+                        self.focus_page();
+                        self.redraw();
+                    }
                     Pick::Quit => unsafe {
                         let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                     },

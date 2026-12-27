@@ -35,6 +35,8 @@ mod palette;
 #[cfg(windows)]
 mod picker;
 #[cfg(windows)]
+mod float;
+#[cfg(windows)]
 mod popup;
 #[cfg(windows)]
 mod settings;

@@ -40,6 +40,21 @@ setTimeout(go,100)}};go()}})()"
     )
 }
 
+fn still_script(url: &str) -> String {
+    let url = serde_json::to_string(url).unwrap_or_default();
+    let until = (crate::store::now() + 60) * 1000;
+    format!(
+        "(()=>{{if(window!==top||location.href!=={url}||Date.now()>{until})return;\
+const n=performance.getEntriesByType('navigation')[0];if(n&&n.type!=='navigate')return;\
+const P=HTMLMediaElement.prototype,old=P.play;\
+const mine=function(){{return Promise.reject(new DOMException('play() was blocked','NotAllowedError'))}};P.play=mine;\
+const hold=e=>{{if(e.target instanceof HTMLMediaElement)e.target.pause()}};addEventListener('play',hold,true);\
+const free=e=>{{if(!e.isTrusted||e.ctrlKey||e.altKey||e.metaKey||/^(Control|Shift|Alt|Meta)$/.test(e.key))return;\
+if(P.play===mine)P.play=old;removeEventListener('play',hold,true);for(const k of ['mousedown','touchstart','keydown'])removeEventListener(k,free,true)}};\
+for(const k of ['mousedown','touchstart','keydown'])addEventListener(k,free,true)}})()"
+    )
+}
+
 pub const LINKS_SCRIPT: &str = "(()=>{const o=[],k=[];for(const e of document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[contenteditable=true]')){\
 const r=e.getBoundingClientRect();if(r.width<2||r.height<2||e.disabled)continue;\
 if(e.checkVisibility&&!e.checkVisibility({visibilityProperty:true}))continue;\
@@ -116,6 +131,7 @@ pub struct PageOptions {
     pub dark: Option<bool>,
     pub save_passwords: bool,
     pub back: Option<(String, i32)>,
+    pub still: Option<String>,
 }
 
 pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: Rc<KeyMap>, o: &PageOptions) -> Result<()> {
@@ -131,6 +147,10 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
         if let Some((url, y)) = &o.back {
             script += ";";
             script += &return_script(url, *y);
+        }
+        if let Some(url) = &o.still {
+            script += ";";
+            script += &still_script(url);
         }
         let script = wide(&script);
         let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {

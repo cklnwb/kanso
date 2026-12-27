@@ -32,6 +32,10 @@ pub fn is_video(url: &str) -> bool {
     parse(url).is_some()
 }
 
+pub fn plays(url: &str) -> bool {
+    is_video(url) || url.starts_with("https://music.youtube.com/watch?")
+}
+
 pub fn is_light(url: &str) -> bool {
     parse(url).is_some_and(|p| p.1)
 }
@@ -72,6 +76,8 @@ mod tests {
 
     #[test]
     fn only_videos() {
+        assert!(plays("https://www.youtube.com/live/aqz-KE-bpKQ") && plays("https://music.youtube.com/watch?v=aqz-KE-bpKQ"));
+        assert!(!plays("https://www.youtube.com/") && !plays("https://example.com/watch?v=aqz-KE-bpKQ"));
         assert!(is_video("https://www.youtube.com/shorts/aqz-KE-bpKQ?x=1"));
         for u in [
             "https://www.youtube.com/", "https://www.youtube.com/watch", "https://www.youtube.com/watch?v=short",

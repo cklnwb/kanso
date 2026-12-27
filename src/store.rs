@@ -29,6 +29,8 @@ auto_update = true
 new_tab = "none"
 # List keyboard shortcuts on the new tab page
 shortcuts = true
+# When there are many tabs: "shrink", "scroll" (keep them easy to click), "list" (the rest in a menu) or "float" (show the name under a tab)
+tabs = "shrink"
 
 [memory]
 # Above this total (MB), unload hidden pages early and ask the visible page to drop what it does not need (0 = never)
@@ -73,8 +75,15 @@ pub struct General {
     pub auto_update: bool,
     pub new_tab: String,
     pub shortcuts: bool,
+    pub tabs: String,
 }
 impl General {
+    pub const TABS: [&str; 4] = ["shrink", "scroll", "list", "float"];
+
+    pub fn tabs(&self) -> usize {
+        Self::TABS.iter().position(|s| *s == self.tabs).unwrap_or(0)
+    }
+
     pub const NEW_TAB: [&str; 3] = ["none", "history", "bookmarks"];
 
     pub fn new_tab(&self) -> usize {
@@ -94,6 +103,7 @@ impl Default for General {
             auto_update: true,
             new_tab: "none".into(),
             shortcuts: true,
+            tabs: "shrink".into(),
         }
     }
 }

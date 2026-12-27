@@ -104,6 +104,7 @@ The number at the top right covers all open profiles.
 - Above 300 MB, counted before handing memory back, hidden tabs are unloaded, oldest first, until the total fits. They reload when you view them again
 - Hidden tabs are unloaded after 15 minutes in any case
 - Tabs that are playing, loading or downloading, and sites listed under `keep`, are left alone. Pages with unfinished text are not unloaded, but text inside embedded frames cannot be detected
+- A YouTube video in an unloaded tab stays paused until you press play. The same goes for tabs restored when Kanso starts
 - An unloaded tab returns to where you were reading, but loses its back history. The position can be off on pages where only a part scrolls or whose content changes
 - Just after loading, while in use, or on heavy pages, Kanso uses more than 100 MB
 
@@ -148,6 +149,10 @@ Large, Medium or Small under Settings > Appearance. It changes the menus, the pa
 ### Search engine
 
 Google, Yahoo! JAPAN, Bing, DuckDuckGo, Brave Search or Startpage. To use another one, write its address in `config.toml` as `search`, with `%s` where the words go, and reopen Kanso.
+
+### Many tabs
+
+When the row is full, all tabs shrink together. Under Settings > Appearance > When there are many tabs, choose what happens next: shrink to icons, keep them easy to click and scroll with the arrows or the mouse wheel, put the rest in a list, or show the name and "×" under the tab you point at.
 
 ### New tab page
 
