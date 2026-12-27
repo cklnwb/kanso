@@ -156,17 +156,17 @@ pub fn fit_tabs(n: usize, focus: usize, avail: i32, min: i32, max: i32) -> (usiz
 }
 
 pub fn tab_widths(n: usize, focus: usize, avail: i32, u: i32) -> (usize, usize, i32, i32) {
-    let (full_min, small_min) = (u * 5 / 2, u * 3 / 2);
-    let (first, count, _) = fit_tabs(n, focus, avail - 2 * (full_min - small_min), small_min, u * 10);
-    if count == 1 {
-        let w = avail.clamp(small_min, u * 10);
-        return (first, 1, w, w);
+    let (small, big) = (u * 3 / 2, u * 5 / 2);
+    let even = (avail / n.max(1) as i32).min(u * 10);
+    if even >= big {
+        return (0, n, even, even);
     }
-    let rest = count as i32 - 2;
-    let mut full = (avail * 3 / (6 + rest)).min(u * 10);
-    let small = (full / 3).max(small_min);
-    full = full.min((avail - rest * small) / 2);
-    (first, count, full, small)
+    let (first, count, _) = fit_tabs(n, focus, avail - (big - small), small, u * 10);
+    if count <= 1 {
+        let w = avail.clamp(small, u * 10);
+        return (first, count, w, w);
+    }
+    (first, count, big, ((avail - big) / (count as i32 - 1)).min(big))
 }
 
 fn cut(r: Rc4, axis: Axis, ratio: f32) -> (Rc4, Rc4) {
@@ -213,12 +213,17 @@ mod tests {
     #[test]
     fn other_tabs_are_a_third() {
         assert_eq!(tab_widths(1, 0, 1000, 21), (0, 1, 210, 210));
-        assert_eq!(tab_widths(5, 0, 1000, 21), (0, 5, 210, 70));
+        assert_eq!(tab_widths(4, 0, 1000, 21), (0, 4, 210, 210));
+        assert_eq!(tab_widths(5, 0, 1000, 21), (0, 5, 200, 200));
+        assert_eq!(tab_widths(10, 3, 1000, 21), (0, 10, 100, 100));
+        assert_eq!(tab_widths(25, 3, 1000, 21), (0, 25, 52, 39));
+        let w: Vec<_> = (1..30).map(|n| tab_widths(n, 0, 1000, 21)).filter(|w| w.1 > 1).map(|w| w.3).collect();
+        assert!(w.windows(2).all(|w| w[0] >= w[1]));
         for avail in (0..2000).step_by(7) {
             for n in 1..60 {
                 let (first, c, full, small) = tab_widths(n, n - 1, avail, 21);
-                assert!(first + c == n && full >= small && small >= 31, "{avail} {n}");
-                assert!(c == 1 || 2 * full + (c as i32 - 2) * small <= avail, "{avail} {n}");
+                assert!(first + c == n && c > 0 && full >= small && small >= 31, "{avail} {n}");
+                assert!(c == 1 || full + (c as i32 - 1) * small <= avail, "{avail} {n}");
             }
         }
     }

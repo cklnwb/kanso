@@ -24,6 +24,7 @@ pub const NOTES: &[Note] = &[
         ["The address bar is easier to see. The site name is brighter, and a lock marks encrypted sites", "アドレスバーを見やすくしました。サイトの名前が明るく出て、暗号化されたサイトには鍵の印が付きます", "地址栏更清晰：网站名称更明亮，加密网站带锁形标记"],
         ["With the address bar below the tabs, it is shorter and in the middle", "アドレスバーをタブの下に置いたときは、短くして真ん中に出ます", "地址栏位于标签页下方时，会缩短并居中"],
         ["Right-click selected text on a page to search for it", "ページの文字を選んで右クリックすると、その言葉を検索できます", "在网页上选中文字后右键单击即可搜索"],
+        ["Tabs keep their full width until the row is full, then all shrink little by little", "タブは、置く場所がなくなるまで同じ幅のままで、そのあと全部が少しずつ縮みます", "标签页在占满一行之前保持原宽度，之后一起逐渐变窄"],
         ["The “…” menu is smaller", "「…」のメニューを小さくしました", "“…”菜单变小了"],
         ["The vertical tab list has been removed. Use the tabs at the top, or search them from the palette", "縦のタブ一覧をなくしました。上のタブか、パレットのタブ検索を使ってください", "已移除垂直标签页列表。请使用顶部标签页，或在面板中搜索标签页"],
     ]),

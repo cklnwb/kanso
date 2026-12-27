@@ -778,7 +778,6 @@ struct App {
     helper: Page,
     middle: Option<Instant>,
     hot: Hit,
-    grown: Option<TabId>,
     press: Hit,
     notice: Option<(String, Instant)>,
     addr_auto: bool,
@@ -1133,7 +1132,6 @@ impl App {
                 helper: Page::None,
                 middle: None,
                 hot: Hit::None,
-                grown: None,
                 press: Hit::None,
                 notice: None,
                 addr_auto: false,
@@ -1335,8 +1333,7 @@ impl App {
         self.tabs[first..first + n]
             .iter()
             .map(|t| {
-                let wide = t.id == self.focus || self.grown == Some(t.id);
-                let r = Rc4 { x, y: s.y + gap, w: if wide { full } else { small }, h: s.h - 2 * gap };
+                let r = Rc4 { x, y: s.y + gap, w: if t.id == self.focus { full } else { small }, h: s.h - 2 * gap };
                 x += r.w;
                 (t.id, r)
             })
@@ -1351,18 +1348,9 @@ impl App {
         Rc4 { x: end + lh / 6, y: s.y + gap, w, h: s.h - 2 * gap }
     }
 
-    fn set_hot(&mut self, h: Hit) {
-        self.hot = h;
-        self.grown = match h {
-            Hit::Tab(id) | Hit::TabX(id) | Hit::TabR(id) => Some(id),
-            Hit::TabNew => self.grown,
-            _ => None,
-        };
-    }
-
     fn tab_x(&self, id: TabId, r: Rc4) -> Option<Rc4> {
         let lh = self.bar.lh;
-        (r.w > lh * 4 || id == self.focus).then(|| {
+        (r.w > lh * 3 || id == self.focus).then(|| {
             let s = lh * 5 / 6;
             Rc4 { x: r.x + r.w - s - lh / 4, y: r.y + (r.h - s) / 2, w: s, h: s }
         })
@@ -2118,7 +2106,7 @@ impl App {
             let Some(t) = self.tab(id) else { continue };
             let cur = id == self.focus;
             let over = on(Hit::Tab(id)) || on(Hit::TabX(id)) || on(Hit::TabR(id));
-            let full = cur || over;
+            let roomy = slot.w > lh * 3;
             let r = Rc4 { x: slot.x + 2, w: slot.w - 4, ..slot };
             let d = lh * 2 / 3;
             if cur {
@@ -2129,10 +2117,11 @@ impl App {
                 p.round(r, d, if over { c.bar } else { c.panel });
             }
             let size = lh * 2 / 3;
-            let ic = Rc4 { x: r.x + if full { cw * 3 / 2 - 2 } else { cw * 3 / 4 }, y: r.y + (r.h - size) / 2, w: size, h: size };
+            let shut = self.tab_x(id, slot).filter(|_| over);
+            let ic = Rc4 { x: r.x + if roomy || shut.is_some() { cw * 3 / 2 - 2 } else { (r.w - size) / 2 }, y: r.y + (r.h - size) / 2, w: size, h: size };
             let awake = self.layout.contains(id) || (t.live().is_some() && !t.suspended);
-            let mut end = r.x + r.w - if full { cw - 2 } else { cw / 2 };
-            if let Some(x) = self.tab_x(id, slot).filter(|_| over) {
+            let mut end = r.x + r.w - if roomy { cw - 2 } else { 0 };
+            if let Some(x) = shut {
                 p.glyph(x, "\u{E8BB}", if on(Hit::TabX(id)) { c.text } else { c.dim }, true);
                 end = x.x - cw / 2;
                 if let Some(r) = self.tab_reload(id, slot) {
@@ -2153,9 +2142,10 @@ impl App {
             } else {
                 p.glyph(ic, "\u{E774}", c.dim, false);
             }
-            let x = ic.x + ic.w + if full { cw } else { cw / 2 };
-            let (at, col) = (Rc4 { x, w: end - x, ..r }, if awake { c.text } else { c.dim });
-            let _ = if full { p.text(at, t.name(), col) } else { p.text_cut(at, t.name(), col) };
+            let x = ic.x + ic.w + cw;
+            if roomy && end - x > 2 * cw {
+                p.text(Rc4 { x, w: end - x, ..r }, t.name(), if awake { c.text } else { c.dim });
+            }
         }
         icons::draw_sized(p, self.tab_new_rect(s), Shape::Plus, if on(Hit::TabNew) { c.text } else { c.dim }, lh * 3 / 5);
         let max = if unsafe { IsZoomed(self.hwnd) }.as_bool() { "\u{E923}" } else { "\u{E922}" };
@@ -2842,7 +2832,7 @@ impl App {
         t.probing = None;
         t.url = url.clone();
         t.warn = Some(url);
-        self.set_hot(Hit::None);
+        self.hot = Hit::None;
         self.save = true;
         self.arrange();
         if w.0 == self.focus {
@@ -4602,7 +4592,7 @@ impl App {
                     self.redraw();
                 }
                 if self.hot != h {
-                    self.set_hot(h);
+                    self.hot = h;
                     self.redraw();
                 }
             }
@@ -4615,7 +4605,7 @@ impl App {
                     if over { self.hit(p.x, p.y) } else { Hit::None }
                 };
                 if self.hot != h {
-                    self.set_hot(h);
+                    self.hot = h;
                     self.redraw();
                 }
             }
