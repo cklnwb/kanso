@@ -31,7 +31,6 @@ pub enum Id {
     EditTheme,
     Font,
     FontSize,
-    Size,
     Address,
     Tabs,
     Marks,

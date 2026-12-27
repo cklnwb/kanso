@@ -84,9 +84,8 @@ pub struct Font {
 impl Font {
     pub fn new(t: &Theme, dpi: u32) -> Self {
         let size = if t.font_size.is_finite() { t.font_size.clamp(6.0, 40.0) } else { 10.0 };
-        let (text, space) = [(1.0, 0.5), (0.92, 0.34), (0.85, 0.22)][t.size()];
-        let px = (size * text * dpi as f32 / 72.0).round() as i32;
-        let gap = ((px as f32 * space) as i32).max(3);
+        let px = (size * dpi as f32 / 72.0).round() as i32;
+        let gap = (px / 2).max(3);
         unsafe {
             let dc = GetDC(None);
             let mut made = None;

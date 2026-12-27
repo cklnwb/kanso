@@ -29,7 +29,7 @@ auto_update = true
 new_tab = "none"
 # List keyboard shortcuts on the home page
 shortcuts = true
-# When there are many tabs: "shrink", "scroll" (keep them easy to click), "list" (the rest in a menu) or "float" (show the name under a tab)
+# When there are many tabs: "shrink", "scroll" (keep their width), "list" (the rest in a menu) or "float" (show the name under a tab)
 tabs = "shrink"
 
 [memory]
@@ -52,8 +52,6 @@ text = "#E4E4E4"
 accent = "#8AB4F8"
 font = "Yu Gothic UI"
 font_size = 10
-# Size of menus, lists and the settings window: "large", "medium" or "small"
-size = "medium"
 
 # Change keyboard shortcuts. Use "" to remove one.
 # The command names are listed in README.md.
@@ -139,15 +137,6 @@ pub struct Theme {
     pub accent: String,
     pub font: String,
     pub font_size: f32,
-    pub size: String,
-}
-
-impl Theme {
-    pub const SIZES: [&str; 3] = ["large", "medium", "small"];
-
-    pub fn size(&self) -> usize {
-        Self::SIZES.iter().position(|s| *s == self.size).unwrap_or(1)
-    }
 }
 
 impl Default for Theme {
@@ -158,7 +147,6 @@ impl Default for Theme {
             accent: "#8AB4F8".into(),
             font: "Yu Gothic UI".into(),
             font_size: 10.0,
-            size: "medium".into(),
         }
     }
 }

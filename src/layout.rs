@@ -170,8 +170,7 @@ pub fn tab_widths(n: usize, focus: usize, avail: i32, u: i32) -> (usize, usize, 
 }
 
 pub fn tab_page(n: usize, first: usize, show: Option<usize>, avail: i32, u: i32) -> (usize, usize, i32) {
-    let min = u * 3;
-    let count = n.min((avail / min).max(1) as usize);
+    let count = n.min((avail / (u * 10)).max(1) as usize);
     let first = show.map_or(first, |s| first.min(s).max((s + 1).saturating_sub(count))).min(n - count);
     (first, count, (avail / count.max(1) as i32).clamp(u * 3 / 2, u * 10))
 }
@@ -237,11 +236,12 @@ mod tests {
 
     #[test]
     fn many_tabs_are_paged() {
-        assert_eq!(tab_page(5, 0, Some(4), 1000, 21), (0, 5, 200));
-        assert_eq!(tab_page(40, 0, Some(39), 1000, 21), (25, 15, 66));
-        assert_eq!(tab_page(40, 25, Some(30), 1000, 21), (25, 15, 66));
-        assert_eq!(tab_page(40, 25, Some(3), 1000, 21), (3, 15, 66));
-        assert_eq!(tab_page(40, 99, None, 1000, 21).0, 25);
+        assert_eq!(tab_page(4, 0, Some(3), 1000, 21), (0, 4, 210));
+        assert_eq!(tab_page(40, 0, Some(39), 1000, 21), (36, 4, 210));
+        assert_eq!(tab_page(40, 25, Some(27), 1000, 21), (25, 4, 210));
+        assert_eq!(tab_page(40, 25, Some(3), 1000, 21), (3, 4, 210));
+        assert_eq!(tab_page(40, 99, None, 1000, 21).0, 36);
+        assert_eq!(tab_page(3, 2, Some(0), 100, 21), (0, 1, 100));
         assert_eq!(tab_page(3, 2, Some(0), 0, 21), (0, 1, 31));
     }
 

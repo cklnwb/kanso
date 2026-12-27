@@ -346,13 +346,13 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
 fn share(apps: &mut [App], i: usize, env: bool) {
     let a = &apps[i];
     let page = (a.cfg.general.new_tab.clone(), a.cfg.general.shortcuts, a.cfg.general.tabs.clone());
-    let (theme, font, two, marks, trying) = (a.theme.clone(), (a.font_name.clone(), a.font_size, a.ui_size), a.two_rows, a.marks, a.trying || a.trying_font);
+    let (theme, font, two, marks, trying) = (a.theme.clone(), (a.font_name.clone(), a.font_size), a.two_rows, a.marks, a.trying || a.trying_font);
     for j in (0..apps.len()).filter(|j| *j != i) {
         let g = &mut apps[j].cfg.general;
         let paged = (&g.new_tab, g.shortcuts, &g.tabs) != (&page.0, page.1, &page.2);
         (g.new_tab, g.shortcuts, g.tabs) = page.clone();
         let b = &apps[j];
-        let (t, f, rows) = (!trying && b.theme != theme, !trying && (&b.font_name, b.font_size, b.ui_size) != (&font.0, font.1, font.2), b.two_rows != two || b.marks != marks);
+        let (t, f, rows) = (!trying && b.theme != theme, !trying && (&b.font_name, b.font_size) != (&font.0, font.1), b.two_rows != two || b.marks != marks);
         if !(t || f || rows || env || paged) {
             b.redraw();
             continue;
@@ -364,7 +364,7 @@ fn share(apps: &mut [App], i: usize, env: bool) {
             b.apply_theme(&theme);
         }
         if f {
-            (b.font_name, b.font_size, b.ui_size) = font.clone();
+            (b.font_name, b.font_size) = font.clone();
             b.apply_font(&font.0);
         }
         (b.two_rows, b.marks) = (two, marks);
@@ -809,7 +809,6 @@ struct App {
     save: bool,
     font_name: String,
     font_size: f32,
-    ui_size: usize,
     marked: bool,
     book_rev: u32,
     tiles: Vec<(String, String)>,
@@ -1132,7 +1131,7 @@ impl App {
                 hwnd,
                 profile,
                 font: Font::new(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
-                bar: bar_font(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
+                bar: Font::new(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
                 pal_font: list_font(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
                 pal: Palette::new(hwnd, inst, colors)?,
                 addr: Address::new(hwnd, inst, colors)?,
@@ -1181,7 +1180,6 @@ impl App {
                 save: false,
                 font_name: cfg.theme.font.clone(),
                 font_size: cfg.theme.font_size,
-                ui_size: cfg.theme.size(),
                 marked: false,
                 book_rev: u32::MAX,
                 tiles: vec![],
@@ -1271,7 +1269,7 @@ impl App {
             let _ = SetWindowPos(self.hwnd, None, p.x, p.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
             let d = GetDpiForWindow(self.hwnd).max(96);
             self.font = Font::new(&self.cfg.theme, d);
-            self.bar = bar_font(&self.cfg.theme, d);
+            self.bar = Font::new(&self.cfg.theme, d);
             self.pal_font = list_font(&self.cfg.theme, d);
             let r = self.tab_rects(self.areas().strip).into_iter().find(|t| t.0 == self.focus).map_or(Rc4 { x: 0, y: 0, w: 0, h: 0 }, |t| t.1);
             let mut at = POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 };
@@ -1369,7 +1367,7 @@ impl App {
         let avail = (x1 - x0 - lh * 2).max(0);
         let focus = list.iter().position(|t| t.id == self.focus);
         let at = |x: i32, w: i32| Rc4 { x, y: s.y + gap, w, h: s.h - 2 * gap };
-        let paged = matches!(mode, 1 | 2) && avail / (all.max(1) as i32) < lh * 3;
+        let paged = matches!(mode, 1 | 2) && avail / (all as i32) < lh * 10;
         let (first, n, full, small) = if paged {
             let room = (avail - if mode == 1 { lh * 5 / 2 } else { lh * 2 }).max(0);
             let count = tab_page(all, 0, None, room, lh).1;
@@ -3183,7 +3181,7 @@ impl App {
         let d = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
         let _old = std::mem::replace(&mut self.pal_font, list_font(&t, d));
         self.font = Font::new(&t, d);
-        self.bar = bar_font(&t, d);
+        self.bar = Font::new(&t, d);
         self.pal.set_font(&self.pal_font);
         self.arrange();
         self.redraw();
@@ -3521,14 +3519,13 @@ impl App {
                 Id::FontSize, tr!("Text size", "文字の大きさ", "文字大小"), tr!("Text in this window changes when you reopen it", "この画面の文字は、開き直すと変わります", "此窗口中的文字在重新打开后改变"),
                 Step(format!("{}", t.font_size), t.font_size > FONT_SIZES.0, t.font_size < FONT_SIZES.1),
             ),
-            row(Id::Size, tr!("Interface size", "画面の大きさ", "界面大小"), tr!("Menus, lists and this window. The bars at the top stay the same", "メニュー・一覧・この設定画面。上のバーの大きさは変わらない", "菜单、列表和此设置窗口。顶部各栏大小不变"), Choice([tr!("Large", "大", "大"), tr!("Medium", "中", "中"), tr!("Small", "小", "小")].map(String::from).to_vec(), t.size())),
             row(Id::Address, tr!("Address bar position", "アドレスバーの場所", "地址栏位置"), "", Choice(vec![tr!("Beside the tabs", "タブの右横", "标签页右侧").into(), tr!("Below the tabs", "タブの下の段", "标签页下方").into()], self.two_rows as usize)),
             row(
                 Id::Tabs, tr!("When there are many tabs", "タブが多いとき", "标签页较多时"),
                 [
                     tr!("Tabs shrink until only the site icon is left", "サイトの印だけになるまで縮む", "缩小到只剩网站图标"),
-                    tr!("Tabs stay easy to click. Use the arrows or the mouse wheel for the rest", "押しやすい幅で止まる。残りは左右の矢印かホイールで送る", "保持易于点击的宽度，用箭头或滚轮查看其余标签页"),
-                    tr!("Tabs stay easy to click. Choose the rest from the “+” number", "押しやすい幅で止まる。残りは「+」の付いた数字から選ぶ", "保持易于点击的宽度，从“+”数字中选择其余标签页"),
+                    tr!("Tabs keep their full width. Use the arrows or the mouse wheel for the rest", "縮めずに並べる。残りは左右の矢印かホイールで送る", "不缩小标签页，用箭头或滚轮查看其余标签页"),
+                    tr!("Tabs keep their full width. Choose the rest from the “+” number", "縮めずに並べる。残りは「+」の付いた数字から選ぶ", "不缩小标签页，从“+”数字中选择其余标签页"),
                     tr!("Tabs shrink. Point at one to show its name and × below", "縮んだタブにマウスを乗せると、名前と×が下に出る", "标签页会缩小，指向时在下方显示名称和 ×"),
                 ][g.tabs()],
                 Choice([tr!("Shrink", "縮める", "缩小"), tr!("Scroll", "横に送る", "滚动"), tr!("List", "一覧にまとめる", "列表"), tr!("Show name", "名前を浮かせる", "悬浮名称")].map(String::from).to_vec(), g.tabs()),
@@ -3663,14 +3660,6 @@ impl App {
                 let n = self.cfg.theme.font.clone();
                 self.apply_font(&n);
                 self.store.set_config("theme", "font_size", &v.to_string())
-            }
-            (Id::Size, Pick(i)) => {
-                let Some(n) = crate::store::Theme::SIZES.get(i) else { return };
-                self.cfg.theme.size = n.to_string();
-                self.ui_size = i;
-                let f = self.cfg.theme.font.clone();
-                self.apply_font(&f);
-                self.store.set_config("theme", "size", &format!("\"{n}\""))
             }
             (Id::Address, Pick(i)) => {
                 if self.two_rows != (i == 1) {
@@ -4614,7 +4603,7 @@ impl App {
             }
             Ev::Dpi(d) => {
                 self.font = Font::new(&self.cfg.theme, d);
-                self.bar = bar_font(&self.cfg.theme, d);
+                self.bar = Font::new(&self.cfg.theme, d);
                 self.pal_font = list_font(&self.cfg.theme, d);
                 self.arrange();
             }
@@ -4851,7 +4840,7 @@ impl App {
                 self.redraw();
             }
             Ev::Wheel(d) if self.cfg.general.tabs() == 1 && matches!(self.hot, Hit::Tab(_) | Hit::TabX(_) | Hit::TabR(_) | Hit::TabLeft | Hit::TabRight) => {
-                self.turn_tabs(if d > 0 { -2 } else { 2 });
+                self.turn_tabs(if d > 0 { -1 } else { 1 });
             }
             Ev::Wheel(_) => {}
             Ev::FloatClick(id, shut) => {
@@ -5229,10 +5218,6 @@ fn side(end: i32, w: i32) -> (i32, i32) {
 fn middle(x: i32, w: i32, from: i32, to: i32, least: i32) -> (i32, i32) {
     let n = (w / 3).max(least).min(to - from).max(0);
     ((x + (w - n) / 2).min(to - n).max(from), n)
-}
-
-fn bar_font(t: &crate::store::Theme, dpi: u32) -> Font {
-    Font::new(&crate::store::Theme { size: "large".into(), ..t.clone() }, dpi)
 }
 
 fn list_font(t: &crate::store::Theme, dpi: u32) -> Font {

@@ -142,17 +142,13 @@ Choose Ink, Indigo, Forest, Sakura or White under Settings > Appearance.
 
 Font under Settings > Appearance opens a list. `↑` `↓` show each font right away, `Enter` keeps it and `Esc` goes back. Only the Kanso window changes, not the pages.
 
-### Interface size
-
-Large, Medium or Small under Settings > Appearance. It changes the menus, the palette, the bookmark list, the home page and the Settings window. The tab bar, address bar and bookmarks toolbar stay the same size. Text size can be changed separately.
-
 ### Search engine
 
 Google, Yahoo! JAPAN, Bing, DuckDuckGo, Brave Search or Startpage. To use another one, write its address in `config.toml` as `search`, with `%s` where the words go, and reopen Kanso.
 
 ### Many tabs
 
-When the row is full, all tabs shrink together. Under Settings > Appearance > When there are many tabs, choose what happens next: shrink to icons, keep them easy to click and scroll with the arrows or the mouse wheel, put the rest in a list, or show the name and "×" under the tab you point at.
+Under Settings > Appearance > When there are many tabs, choose what happens when the row is full: shrink all tabs together down to icons, keep their full width and scroll with the arrows or the mouse wheel, keep their full width and put the rest in a list, or shrink them and show the name and "×" under the tab you point at.
 
 ### Home page
 

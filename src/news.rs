@@ -18,7 +18,6 @@ pub type Note = (&'static str, &'static [Text]);
 pub const NOTES: &[Note] = &[
     ("0.3.0", &[
         ["After an update, Kanso shows what is new. You can see it again under Settings > Other", "新しい版になったとき、何が変わったかを表示します。設定の「その他」からいつでも見直せます", "更新后会显示新增内容。可随时在“设置 > 其他”中再次查看"],
-        ["Changing the interface size no longer changes the tab bar, address bar and bookmarks toolbar", "画面の大きさを変えても、タブバー・アドレスバー・ブックマークツールバーの大きさは変わらなくなりました", "更改界面大小时，标签栏、地址栏和书签工具栏的大小不再改变"],
         ["The address bar below the tabs is shorter, and its text starts at the left", "タブの下の段のアドレスバーを短くし、文字を左に寄せました", "标签页下方的地址栏变短，文字靠左显示"],
         ["A home button replaces new tabs. Home is always there without taking up space in the tab bar, and whatever you open from it gets its own tab", "新しいタブの代わりにホームボタンを付けました。ホームはタブバーの場所を取らず、そこから検索や移動をすると新しいタブで開きます", "以主页按钮取代新标签页。主页始终存在且不占用标签栏，从主页打开的内容会在新标签页中显示"],
         ["On the home page the address bar moves to the middle of the page, leaving more room for tabs", "ホームではアドレスバーが画面の中に移り、上のタブの場所が広くなります", "在主页上，地址栏移到页面中间，为标签页留出更多空间"],
@@ -30,7 +29,7 @@ pub const NOTES: &[Note] = &[
         ["Tabs keep their full width until the row is full, then all shrink little by little", "タブは、置く場所がなくなるまで同じ幅のままで、そのあと全部が少しずつ縮みます", "标签页在占满一行之前保持原宽度，之后一起逐渐变窄"],
         ["Settings > Appearance > When there are many tabs: shrink, scroll, list or show the name", "タブが多いときの並べ方を選べます（設定の「見た目」：縮める・横に送る・一覧にまとめる・名前を浮かせる）", "可在“设置 > 外观”中选择标签页较多时的显示方式：缩小、滚动、列表或悬浮名称"],
         ["YouTube videos no longer start by themselves when an unloaded tab is opened again", "片付けられたYouTubeのタブを開き直しても、動画が勝手に再生されません", "重新打开已清理的 YouTube 标签页时，视频不再自动播放"],
-        ["The tab bar, address bar and bookmarks toolbar are larger", "タブバー・アドレスバー・ブックマークツールバーを大きくしました", "标签栏、地址栏和书签工具栏变大了"],
+        ["The interface size setting is gone. Everything now uses the large size, including the tab bar, address bar and bookmarks toolbar", "「画面の大きさ」の設定をなくし、タブバーなども含めて、すべて「大」の大きさにそろえました", "取消了“界面大小”设置，包括标签栏、地址栏和书签工具栏在内，全部统一为大尺寸"],
         ["The “…” menu is smaller", "「…」のメニューを小さくしました", "“…”菜单变小了"],
         ["The vertical tab list has been removed. Use the tabs at the top, or search them from the palette", "縦のタブ一覧をなくしました。上のタブか、パレットのタブ検索を使ってください", "已移除垂直标签页列表。请使用顶部标签页，或在面板中搜索标签页"],
     ]),
