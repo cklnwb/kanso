@@ -38,7 +38,7 @@ impl Address {
 
     pub fn set_colors(&self, c: Colors) {
         unsafe {
-            let bg = cref(c.well);
+            let bg = cref(c.bar);
             DIM.set(cref(c.dim));
             let old = COLORS.replace((cref(c.text), bg, CreateSolidBrush(bg)));
             if !old.2.is_invalid() {

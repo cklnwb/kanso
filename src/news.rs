@@ -21,6 +21,8 @@ pub const NOTES: &[Note] = &[
         ["Changing the interface size no longer changes the tab bar, address bar and bookmarks toolbar", "画面の大きさを変えても、タブバー・アドレスバー・ブックマークツールバーの大きさは変わらなくなりました", "更改界面大小时，标签栏、地址栏和书签工具栏的大小不再改变"],
         ["Choose what a new tab shows: often visited sites, bookmarks or nothing. Shortcuts are now larger, at the bottom right", "新しいタブに出すものを選べます（よく見るサイト・ブックマーク・なし）。ショートカット一覧は右下に大きく出ます", "可选择新标签页显示的内容：经常访问的网站、书签或无。快捷键列表移到右下角并放大"],
         ["Settings, the theme editor and questions open as popups over Kanso. Esc closes them", "設定・テーマ作り・確認は、Kanso の画面に重ねて出ます。Esc で閉じます", "设置、主题编辑和确认会以弹出层显示在 Kanso 上，按 Esc 关闭"],
+        ["The address bar is easier to see. The site name is brighter, and a lock marks encrypted sites", "アドレスバーを見やすくしました。サイトの名前が明るく出て、暗号化されたサイトには鍵の印が付きます", "地址栏更清晰：网站名称更明亮，加密网站带锁形标记"],
+        ["With the address bar below the tabs, it is shorter and in the middle", "アドレスバーをタブの下に置いたときは、短くして真ん中に出ます", "地址栏位于标签页下方时，会缩短并居中"],
         ["The “…” menu is smaller", "「…」のメニューを小さくしました", "“…”菜单变小了"],
         ["The vertical tab list has been removed. Use the tabs at the top, or search them from the palette", "縦のタブ一覧をなくしました。上のタブか、パレットのタブ検索を使ってください", "已移除垂直标签页列表。请使用顶部标签页，或在面板中搜索标签页"],
     ]),

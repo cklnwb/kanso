@@ -170,7 +170,7 @@ mod tests {
                 ("文字", contrast(c.bg, c.text), 7.0),
                 ("選択中の文字", contrast(c.bar, c.text), 7.0),
                 ("選択中のタブの文字", contrast(c.tab, c.text), 4.5),
-                ("アドレス欄の薄い文字", contrast(c.well, c.dim), 3.0),
+                ("アドレス欄の薄い文字", contrast(c.bar, c.dim), 3.0),
                 ("差し色", contrast(c.bg, c.accent), 3.0),
                 ("控えめな文字", contrast(c.panel, c.dim), 3.0),
             ] {

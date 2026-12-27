@@ -1404,17 +1404,12 @@ impl App {
         let pins: Vec<Rc4> = (0..n).map(|i| Rc4 { x: ext.x - (n - i) * (s + cw / 4), ..menu }).collect();
         let ram = Rc4 { x: pins.first().map_or(ext.x, |p| p.x) - rw, w: rw, ..menu };
         let (x0, x1) = (tabs_x, ram.x - cw);
+        let g = lh / 6;
         let want = if self.addr.open { 60 * cw } else { (b.w * 2 / 25).max(30 * cw) };
-        let w = if two { x1 - x0 } else { want.min(x1 - x0 - lh * 7) }.max(0);
-        let x = x1 - w;
-        let address = if two {
-            let g = lh / 6;
-            Rc4 { x, y: b.y + g, w, h: (b.h - 1 - 2 * g).max(0) }
-        } else {
-            Rc4 { x, y: b.y, w, h: (b.h - 1).max(0) }
-        };
+        let (x, w) = if two { middle(b.x, b.w, x0, x1, 60 * cw) } else { side(x1, want.min(x1 - x0 - lh * 7)) };
+        let address = Rc4 { x, y: b.y + g, w, h: (b.h - 1 - 2 * g).max(0) };
         let i = if self.addr.open { 0 } else { lh * 7 / 6 };
-        let star = Rc4 { x: x + w - i - if two { cw / 2 } else { 0 }, w: i, ..address };
+        let star = Rc4 { x: x + w - i - cw / 2, w: i, ..address };
         let v = if video::is_video(&self.focused().url) { i } else { 0 };
         let video = Rc4 { x: star.x - v, w: v, ..star };
         let key = Rc4 { x: video.x - i, ..star };
@@ -2202,12 +2197,7 @@ impl App {
         if let Some(m) = self.ram.filter(|_| b.ram.w > 0) {
             p.text_right(Rc4 { w: b.ram.w - cw, ..b.ram }, &format!("{} MB", m / 1_048_576), c.dim);
         }
-        let col = if self.hot == Hit::Address && !self.addr.open { mix(c.well, c.text, 0.05) } else { c.well };
-        if self.stacked() {
-            p.round(b.address, b.address.h, col);
-        } else {
-            p.well(b.address, col);
-        }
+        p.pill(b.address, if self.hot == Hit::Address && !self.addr.open { mix(c.bar, c.text, 0.06) } else { c.bar });
         let dot = center(b.profile, p.f.lh);
         p.round(dot, dot.w, profile_color(&self.profile));
         let head: String = self.profile.name.chars().take(1).collect();
@@ -2228,12 +2218,6 @@ impl App {
             }
             let on = self.store.bookmarked(&video::page(&t.url));
             icons::draw(p, b.star, if on { Shape::StarOn } else { Shape::Star }, if on { c.accent } else if self.hot == Hit::Star { c.text } else { c.dim });
-            if t.warn.is_none() && secure::is_plain(&t.url) {
-                let s = p.f.lh * 4 / 5;
-                p.glyph(Rc4 { y: l.y + (l.h - s) / 2, w: s, h: s, ..l }, "\u{E785}", c.accent, false);
-                l.x += s + cw / 2;
-                l.w -= s + cw / 2;
-            }
             let mut parts = vec![];
             if (t.zoom - 1.0).abs() > 0.005 {
                 parts.push(format!("{:.0}%", t.zoom * 100.0));
@@ -2254,17 +2238,40 @@ impl App {
                 let wide = Rc4 { x: right - w, w, ..b.address };
                 p.fill(Rc4 { x: wide.x - cw, w: w + cw, ..wide }, c.bg);
                 l.x = wide.x + cw * 3 / 2;
-                p.well(wide, c.well);
+                p.pill(wide, c.bar);
                 l.w = w - 3 * cw;
             }
             p.text(l, s, c.accent);
         } else if t.url.is_empty() {
-            p.text(l, tr!("Search or enter URL", "検索・URL", "搜索或输入网址"), c.dim);
+            let s = tr!("Search or enter URL", "検索・URL", "搜索或输入网址");
+            self.draw_address(p, b.address, l, Some(("\u{E721}", c.dim)), ["", "", s]);
         } else {
             let (head, rest) = t.url.split_at(t.url.find("://").map_or(0, |i| i + 3));
-            let rest = if search::host(&t.url).len() + 1 == rest.len() { rest.trim_end_matches('/') } else { rest };
-            let used = p.text(l, head, c.dim);
-            p.text(Rc4 { x: l.x + used, w: (l.w - used).max(0), ..l }, rest, c.text);
+            let host = search::host(&t.url);
+            let at = rest.find(host).map_or(0, |i| i + host.len());
+            let (site, path) = rest.split_at(at);
+            let path = if path == "/" && at > 0 { "" } else { path };
+            let safe = head.eq_ignore_ascii_case("https://");
+            let mark = if safe { Some(("\u{E72E}", c.dim)) } else { (t.warn.is_none() && secure::is_plain(&t.url)).then_some(("\u{E785}", c.accent)) };
+            let (site, path) = if at == 0 { (path, "") } else { (site, path) };
+            self.draw_address(p, b.address, l, mark, [if safe { "" } else { head }, site, path]);
+        }
+    }
+
+    fn draw_address(&self, p: &Painter, all: Rc4, l: Rc4, mark: Option<(&str, [u8; 3])>, [head, site, path]: [&str; 3]) {
+        let (c, cw, s) = (p.c, p.f.cw, p.f.lh * 4 / 5);
+        let icon = if mark.is_some() { s + cw / 2 } else { 0 };
+        let w = icon + p.width(head) + p.width(site) + p.width(path);
+        let mut x = (all.x + (all.w - w) / 2).min(l.x + l.w - w).max(l.x);
+        let end = l.x + l.w;
+        if let Some((g, col)) = mark {
+            p.glyph(Rc4 { x, y: l.y + (l.h - s) / 2, w: s, h: s }, g, col, true);
+            x += icon;
+        }
+        for (t, col) in [(head, c.dim), (site, c.text), (path, c.dim)] {
+            if x < end {
+                x += p.text(Rc4 { x, w: end - x, ..l }, t, col);
+            }
         }
     }
 
@@ -4996,6 +5003,15 @@ fn copy(hwnd: HWND, s: &str) -> bool {
     }
 }
 
+fn side(end: i32, w: i32) -> (i32, i32) {
+    (end - w.max(0), w.max(0))
+}
+
+fn middle(x: i32, w: i32, from: i32, to: i32, least: i32) -> (i32, i32) {
+    let n = (w / 2).max(least).min(to - from).max(0);
+    ((x + (w - n) / 2).min(to - n).max(from), n)
+}
+
 fn bar_font(t: &crate::store::Theme, dpi: u32) -> Font {
     Font::new(&crate::store::Theme { size: "medium".into(), ..t.clone() }, dpi)
 }
@@ -5546,6 +5562,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn address_is_in_the_middle() {
+        assert_eq!(middle(0, 1000, 50, 800, 240), (250, 500));
+        assert_eq!(middle(0, 1000, 50, 700, 240), (200, 500));
+        assert_eq!(middle(0, 400, 50, 250, 240), (50, 200));
+        assert_eq!(middle(0, 200, 150, 50, 240).1, 0);
+    }
 
     #[test]
     fn both_ways_of_counting_memory_agree() {

@@ -64,7 +64,7 @@ If you delete Kanso, choose another default browser first.
 For an `http://` address, Kanso first tries the same site over `https://`. If that does not work, it shows a warning before opening the page.
 
 - `Enter` or Back returns to the previous page. `Ctrl+Enter` or Open anyway continues
-- A site you have opened is not warned about again until Kanso closes. An open lock stays in the address bar
+- A site you have opened is not warned about again until Kanso closes. An open lock stays in the address bar. A closed lock means the site is encrypted
 - Your own computer and devices on your network, such as a router, are not warned about
 - To turn the warning off, use Settings > Privacy and history
 
