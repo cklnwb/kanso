@@ -1,0 +1,5505 @@
+use crate::books::{self, Bookmark};
+use crate::ext::{self, Added, Found};
+use crate::favicon::Icons;
+use crate::secure::{self, Probe};
+use crate::keys::{Action, KeyMap};
+use crate::lang;
+use crate::layout::{Axis, Node, Rc4, Side, TabId, tab_widths};
+use crate::picker;
+use crate::settings;
+use crate::setup;
+use crate::palette::{Item, Link, Mode, Move, Palette, Source, TabInfo, What};
+use crate::search;
+use crate::store::{Config, Profile, mix, SavedTab, Session, Startup, Store, now, read_json, site_in, write_safely};
+use crate::ui::{Colors, Font, Icon, Painter, cref, paint, rect, start_gdiplus, text_width, wide};
+use crate::address::Address;
+use crate::downloads::Downloads;
+use crate::icons::{self, Shape};
+use crate::taskbar;
+use crate::browser;
+use crate::maker;
+use crate::menu;
+use crate::theme;
+use crate::update;
+use crate::vault;
+use crate::video;
+use crate::webstore;
+use crate::web::{self, NewWindow, PageOptions};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::ProcessStatus::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Controls::Dialogs::*;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_LBUTTON, GetLastInputInfo, LASTINPUTINFO, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Interface, PCWSTR, w};
+
+pub type Wid = (TabId, u32);
+
+pub enum Ev {
+    EnvReady(Result<ICoreWebView2Environment, String>),
+    Controller(Wid, Result<ICoreWebView2Controller, String>),
+    NavStart(Wid),
+    Plain(Wid, String, bool),
+    Probed(Wid, String, Probe),
+    NavDone(Wid, bool),
+    Source(Wid, String),
+    Title(Wid, String),
+    Audio(Wid, bool),
+    Zoom(Wid, f64),
+    Favicon(Wid, String, Vec<u8>),
+    IconsReady,
+    NewWindow(Wid, NewWindow, bool, bool),
+    CloseRequested(Wid),
+    PageFullscreen(Wid, bool),
+    PageFocused(Wid),
+    Dirty(Wid),
+    Video(Wid, String, u64, bool),
+    Prepared(Wid),
+    ReadAt(Wid, String, i32),
+    MiddleClick,
+    StoreAdd(Wid),
+    StoreRemove(Wid),
+    StoreDone(Option<(PathBuf, String)>, String),
+    Download(Wid, i32),
+    DownloadNew(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation),
+    Suspended(Wid, bool),
+    Crashed(Wid, bool),
+    Links(Wid, String),
+    Act(Action),
+    PaletteInput,
+    PaletteMove(i32),
+    PaletteEnter(u8),
+    PaletteDelete,
+    PaletteClick(i32, i32),
+    PaletteHover(i32),
+    PaletteWheel(i32, i32),
+    PaletteClose,
+    AddrEnter(u8),
+    AddrClose,
+    AddrBlur,
+    PaletteBlur,
+    Resized,
+    Moved,
+    Activated(bool),
+    Dpi(u32),
+    Click(i32, i32),
+    Release(i32, i32),
+    Mouse(i32, i32, bool),
+    MouseLeave,
+    MiddleUp(i32, i32),
+    AltClick(i32, i32),
+    RightUp(i32, i32),
+    Typed(u16),
+    Enter,
+    CtrlEnter,
+    BookCmd(u32, Vec<usize>),
+    OpenMark(String, How),
+    Wheel(i32),
+    Tick,
+    Cover,
+    LoadTick,
+    Say(&'static str),
+    Import(PathBuf),
+    ExtFolder(PathBuf),
+    ExtAdded(PathBuf, String, Result<String, String>),
+    ExtRemoved(String, bool),
+    AdBlockReady(Result<webstore::Fetched, String>),
+    OpenExternal(String),
+    Setting(settings::Id, settings::Change),
+    SettingsClose,
+    ThemeMade(Option<String>),
+    Menu(menu::Pick),
+    Taskbar,
+    Dragged,
+    Grip,
+    Quit,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Win(HWND),
+    Tab(TabId),
+}
+
+impl Ev {
+    fn tab(&self) -> Option<TabId> {
+        use Ev::*;
+        match self {
+            Controller(w, _) | NavStart(w) | Plain(w, ..) | Probed(w, ..) | NavDone(w, _) | Source(w, _) | Title(w, _) | Audio(w, _)
+            | Zoom(w, _) | Favicon(w, ..) | NewWindow(w, ..) | CloseRequested(w) | PageFullscreen(w, _) | PageFocused(w) | Dirty(w)
+            | Video(w, ..) | Prepared(w) | ReadAt(w, ..) | StoreAdd(w) | StoreRemove(w) | Download(w, _) | Suspended(w, _)
+            | Crashed(w, _) | Links(w, _) => Some(w.0).filter(|_| *w != HELPER),
+            _ => None,
+        }
+    }
+
+    fn anywhere(&self) -> bool {
+        use Ev::*;
+        matches!(self, Controller(..) | EnvReady(_) | IconsReady | StoreDone(..) | DownloadNew(_) | ExtAdded(..) | ExtRemoved(..) | AdBlockReady(_))
+    }
+
+    fn quiet(&self) -> bool {
+        use Ev::*;
+        matches!(self, Mouse(..) | MouseLeave | Moved | Resized | Tick | LoadTick | Cover | Activated(_) | ReadAt(..) | Dirty(_) | PaletteHover(_) | Zoom(..))
+    }
+}
+
+thread_local! {
+    static APPS: RefCell<Vec<App>> = const { RefCell::new(vec![]) };
+    static QUEUE: RefCell<VecDeque<(At, Ev)>> = const { RefCell::new(VecDeque::new()) };
+    static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
+    static REPORT: RefCell<Option<String>> = const { RefCell::new(None) };
+    static MAIN: Cell<HWND> = const { Cell::new(NO_WINDOW) };
+    static CUR: Cell<HWND> = const { Cell::new(NO_WINDOW) };
+    static HOLDER: Cell<HWND> = const { Cell::new(NO_WINDOW) };
+    static DRAG: Cell<HWND> = const { Cell::new(NO_WINDOW) };
+    static DOCKED: Cell<HWND> = const { Cell::new(NO_WINDOW) };
+    static WINDOWS: Cell<usize> = const { Cell::new(0) };
+    static NEXT: Cell<TabId> = const { Cell::new(1) };
+    static BUTTON_READY: Cell<u32> = Cell::new(unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) });
+    static BG: Cell<COLORREF> = const { Cell::new(COLORREF(0)) };
+    static KEYS: RefCell<Rc<KeyMap>> = RefCell::new(Rc::default());
+}
+
+const NO_WINDOW: HWND = HWND(std::ptr::null_mut());
+
+const WM_QUEUE: u32 = WM_APP + 1;
+const WM_PICK: u32 = WM_APP + 3;
+const WM_REPORT: u32 = WM_APP + 4;
+const WM_MENU: u32 = WM_APP + 5;
+const WM_STORE: u32 = WM_APP + 6;
+const WM_ICON: u32 = WM_APP + 7;
+const WM_AD_BLOCK: u32 = WM_APP + 8;
+const WM_PROBE: u32 = WM_APP + 9;
+const WM_DRAG: u32 = WM_APP + 10;
+const WM_UPDATE: u32 = WM_APP + 11;
+const TIMER: usize = 1;
+const FOCUS_TIMER: usize = 2;
+
+pub fn post(e: Ev) {
+    send(At::Win(CUR.get()), e);
+}
+
+pub fn post_to(hwnd: HWND, e: Ev) {
+    send(At::Win(hwnd), e);
+}
+
+pub fn post_tab(id: TabId, e: Ev) {
+    send(At::Tab(id), e);
+}
+
+pub fn post_from(hwnd: HWND, e: Ev) {
+    post_to(owner(hwnd), e);
+}
+
+fn owner(hwnd: HWND) -> HWND {
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        GetWindow(root, GW_OWNER).ok().filter(|h| !h.is_invalid()).unwrap_or(root)
+    }
+}
+
+fn send(at: At, e: Ev) {
+    let at = e.tab().map_or(at, At::Tab);
+    QUEUE.with_borrow_mut(|q| q.push_back((at, e)));
+    wake();
+}
+
+fn wake() {
+    unsafe {
+        let _ = PostMessageW(Some(MAIN.get()), WM_QUEUE, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn next_id() -> TabId {
+    NEXT.replace(NEXT.get() + 1)
+}
+
+fn drain() {
+    APPS.with(|a| {
+        let Ok(mut apps) = a.try_borrow_mut() else { return };
+        while !apps.is_empty()
+            && let Some((at, e)) = QUEUE.with_borrow_mut(|q| q.pop_front())
+        {
+            let i = match at {
+                At::Tab(id) => apps.iter().position(|a| a.tabs.iter().any(|t| t.id == id)).unwrap_or(0),
+                At::Win(h) => match apps.iter().position(|a| a.hwnd == h) {
+                    Some(i) => i,
+                    None if e.anywhere() => 0,
+                    None => continue,
+                },
+            };
+            step(&mut apps, i, e);
+        }
+    });
+}
+
+fn with<R>(hwnd: HWND, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APPS.with(|a| {
+        let mut apps = a.try_borrow_mut().ok()?;
+        let i = apps.iter().position(|a| a.hwnd == hwnd)?;
+        enter(&mut apps, i);
+        Some(f(&mut apps[i]))
+    })
+}
+
+fn enter(apps: &mut [App], i: usize) {
+    let to = apps[i].hwnd;
+    CUR.set(to);
+    let from = HOLDER.replace(to);
+    if from == to {
+        return;
+    }
+    if let Some(j) = apps.iter().position(|a| a.hwnd == from)
+        && let Ok([a, b]) = apps.get_disjoint_mut([i, j])
+    {
+        a.trade(b);
+    }
+    let a = &mut apps[i];
+    let rev = a.store.rev.get();
+    if std::mem::replace(&mut a.book_rev, rev) != rev {
+        a.book_sel.clear();
+        a.renaming.clear();
+        (a.grab, a.band) = (None, None);
+        a.clamp_books();
+    }
+}
+
+fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
+    match e {
+        Ev::Dragged => return dock(apps, i),
+        Ev::ThemeMade(new) => {
+            for j in 0..apps.len() {
+                enter(apps, j);
+                let b = &mut apps[j];
+                let n = new.clone().unwrap_or_else(|| theme::load(&b.store.dir, &b.cfg.theme));
+                b.apply_theme(&n);
+                b.theme = n;
+            }
+            if !theme::save(&apps[i].store.dir, &apps[i].theme) {
+                apps[i].say(tr!("Could not save the theme", "テーマを保存できませんでした", "无法保存主题"));
+            }
+            return;
+        }
+        Ev::EnvReady(Err(m)) => {
+            for j in 0..apps.len() {
+                enter(apps, j);
+                apps[j].handle(Ev::EnvReady(Err(m.clone())));
+            }
+            return;
+        }
+        _ => {}
+    }
+    enter(apps, i);
+    let passwords = matches!(e, Ev::Setting(settings::Id::SavePasswords, _));
+    let fresh = !e.quiet() || matches!(e, Ev::Tick);
+    let words = matches!(e, Ev::Setting(settings::Id::Language, _));
+    let (quiet, env) = (e.quiet(), matches!(e, Ev::EnvReady(_)));
+    apps[i].alone = apps.len() == 1;
+    apps[i].handle(e);
+    if std::mem::take(&mut apps[i].gone) {
+        return remove(apps, i);
+    }
+    if let Some((id, p)) = apps[i].tear.take() {
+        return tear(apps, i, id, p);
+    }
+    if fresh {
+        apps[i].refresh_settings();
+    }
+    if apps.len() > 1 && !quiet {
+        share(apps, i, env);
+    }
+    if words {
+        for a in apps.iter() {
+            a.update_caption();
+            a.redraw();
+        }
+    }
+    if passwords {
+        apps.iter().for_each(|a| a.apply_save_passwords());
+    }
+}
+
+fn share(apps: &mut [App], i: usize, env: bool) {
+    let a = &apps[i];
+    let (theme, font, two, marks, trying) = (a.theme.clone(), (a.font_name.clone(), a.font_size, a.ui_size), a.two_rows, a.marks, a.trying || a.trying_font);
+    for j in (0..apps.len()).filter(|j| *j != i) {
+        let b = &apps[j];
+        let (t, f, rows) = (!trying && b.theme != theme, !trying && (&b.font_name, b.font_size, b.ui_size) != (&font.0, font.1, font.2), b.two_rows != two || b.marks != marks);
+        if !(t || f || rows || env) {
+            b.redraw();
+            continue;
+        }
+        enter(apps, j);
+        let b = &mut apps[j];
+        if t {
+            b.theme = theme.clone();
+            b.apply_theme(&theme);
+        }
+        if f {
+            (b.font_name, b.font_size, b.ui_size) = font.clone();
+            b.apply_font(&font.0);
+        }
+        (b.two_rows, b.marks) = (two, marks);
+        b.arrange();
+    }
+}
+
+fn remove(apps: &mut Vec<App>, i: usize) {
+    let hwnd = apps[i].hwnd;
+    if apps.len() == 1 {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+    let j = if i == 0 { 1 } else { 0 };
+    enter(apps, j);
+    let b = &mut apps[j];
+    if let Page::Live { ctl, .. } = &b.helper {
+        unsafe {
+            let _ = ctl.SetParentWindow(b.hwnd);
+        }
+    }
+    if MAIN.get() == hwnd {
+        MAIN.set(b.hwnd);
+        wake();
+    }
+    b.saved.retain(|s| s.0 != hwnd.0 as isize);
+    b.save = true;
+    let _old = apps.remove(i);
+    if DRAG.get() != hwnd {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+fn tear(apps: &mut Vec<App>, i: usize, id: TabId, p: POINT) {
+    let size = apps[i].normal_size();
+    let a = &mut apps[i];
+    let hwnd = if a.tabs.len() == 1 {
+        unsafe {
+            if IsZoomed(a.hwnd).as_bool() {
+                let _ = ShowWindow(a.hwnd, SW_RESTORE);
+            }
+        }
+        a.place_under(p, size);
+        a.hwnd
+    } else {
+        let look = a.session();
+        let blank = Tab::new(next_id(), String::new(), String::new());
+        let old = blank.id;
+        let Ok(mut b) = (unsafe { a.sibling(&look, vec![blank], None) }) else { return a.say(tr!("Could not create the window", "ウィンドウを作れませんでした", "无法创建窗口")) };
+        b.two_rows = a.two_rows;
+        let Some(t) = a.take_tab(id) else { return };
+        a.redraw();
+        let hwnd = b.hwnd;
+        apps.push(b);
+        let j = apps.len() - 1;
+        enter(apps, j);
+        let b = &mut apps[j];
+        b.adopt(t, 0);
+        b.drop_tab(old);
+        b.place_under(p, size);
+        unsafe { reveal(hwnd, false) };
+        hwnd
+    };
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let _ = PostMessageW(Some(hwnd), WM_DRAG, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn dock(apps: &mut Vec<App>, i: usize) {
+    let hwnd = apps[i].hwnd;
+    if DRAG.get() != hwnd || apps[i].tabs.len() != 1 {
+        return;
+    }
+    let p = cursor();
+    let Some(j) = below(hwnd, p).and_then(|h| apps.iter().position(|a| a.hwnd == h)) else { return };
+    let mut c = p;
+    unsafe {
+        let _ = ScreenToClient(apps[j].hwnd, &mut c);
+    }
+    enter(apps, j);
+    let b = &apps[j];
+    let strip = b.areas().strip;
+    if b.fullscreen.is_some() || !b.rows(strip).0.contains(c.x, c.y) || c.x >= b.caption_buttons(strip)[0].1.x {
+        return;
+    }
+    let to = b.hwnd;
+    let at = b.tab_rects(strip).into_iter().filter(|(_, r)| c.x >= r.x + r.w / 2).last();
+    let at = at.and_then(|(id, _)| b.tabs.iter().position(|t| t.id == id)).map_or(0, |k| k + 1);
+    let Some(t) = apps[i].tabs.pop() else { return };
+    let id = t.id;
+    apps[j].adopt(t, at);
+    remove(apps, i);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        SendMessageW(hwnd, WM_CANCELMODE, None, None);
+        let _ = SetForegroundWindow(to);
+    }
+    DOCKED.set(to);
+    let Some(j) = apps.iter().position(|a| a.hwnd == to) else { return };
+    enter(apps, j);
+    let b = &mut apps[j];
+    (b.press, b.hot, b.grip, b.carried) = (Hit::Tab(id), Hit::Tab(id), Some((c.x, c.y)), true);
+    b.redraw();
+}
+
+fn below(hwnd: HWND, p: POINT) -> Option<HWND> {
+    let mut h = hwnd;
+    unsafe {
+        while let Ok(next) = GetWindow(h, GW_HWNDNEXT) {
+            h = next;
+            let glass = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOREDIRECTIONBITMAP.0;
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & glass != 0 {
+                continue;
+            }
+            let (mut r, mut cloaked) = (RECT::default(), 0u32);
+            let _ = GetWindowRect(h, &mut r);
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+            if cloaked == 0 && PtInRect(&r, p).as_bool() {
+                return Some(h);
+            }
+        }
+    }
+    None
+}
+
+fn follow(hwnd: HWND) {
+    let (from, mut r, mut m) = (cursor(), RECT::default(), MSG::default());
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+        SetCapture(hwnd);
+        while GetCapture() == hwnd && button() {
+            if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                PostQuitMessage(m.wParam.0 as i32);
+                break;
+            }
+            if m.hwnd == hwnd && m.message == WM_MOUSEMOVE {
+                let p = cursor();
+                let _ = SetWindowPos(hwnd, None, r.left + p.x - from.x, r.top + p.y - from.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                post_to(hwnd, Ev::Dragged);
+                continue;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        if GetCapture() == hwnd {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+
+fn cursor() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
+}
+
+fn button() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
+    unsafe {
+        let k = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(k.0 as i32) < 0
+    }
+}
+
+const MENU_TAB: u32 = 1;
+const MENU_SPLIT: u32 = 2;
+const MENU_RENAME: u32 = 3;
+const MENU_DELETE: u32 = 4;
+const MENU_FOLDER: u32 = 5;
+const MENU_GATHER: u32 = 6;
+const MENU_PANE: u32 = 7;
+const MENU_HIDE: u32 = 8;
+const MENU_UNPIN: u32 = 9;
+const MENU_EXT: u32 = 10;
+const MENU_LINKS: u32 = 1000;
+
+const BOOKS_MIN: i32 = 26;
+
+struct Menu {
+    at: POINT,
+    items: Vec<(u32, &'static str)>,
+    path: Vec<usize>,
+    confirm: Option<String>,
+    links: Vec<MenuLink>,
+}
+
+struct MenuLink {
+    name: String,
+    icon: Option<HBITMAP>,
+    to: Target,
+}
+
+enum Target {
+    Page(String),
+    Folder(Vec<MenuLink>),
+}
+
+struct Grab {
+    paths: Vec<Vec<usize>>,
+    from: (i32, i32),
+    moved: bool,
+    to: Option<Drop>,
+}
+
+struct Drop {
+    parent: Vec<usize>,
+    at: usize,
+    row: usize,
+    side: i32,
+}
+
+struct Band {
+    from: (i32, i32),
+    to: (i32, i32),
+    moved: bool,
+}
+
+enum Job {
+    Add(PathBuf, String),
+    Remove(String),
+}
+
+const HELPER: Wid = (0, 0);
+
+const TARGETS: [u64; 7] = [0, 50, 100, 150, 200, 300, 500];
+const LIMITS: [u64; 9] = [0, 200, 300, 400, 500, 750, 1000, 1500, 2000];
+const SUSPENDS: [u64; 7] = [0, 10, 30, 60, 180, 300, 600];
+const DISCARDS: [u64; 7] = [0, 5, 10, 15, 30, 60, 120];
+const FONT_SIZES: (f32, f32) = (8.0, 20.0);
+const TRIM_GAP: u64 = 60;
+const GIVE_GAP: u64 = 30;
+const GIVE_GAP_MAX: u64 = 900;
+const GIVE_IDLE: u32 = 3000;
+const SETTLE: u64 = 8;
+const AWAY_DISCARD: u64 = 120;
+const COVER_TIMER: usize = 3;
+const LOAD_TIMER: usize = 4;
+const LOAD_GIVE: u32 = 1000;
+
+#[derive(Default)]
+enum Page {
+    #[default]
+    None,
+    Creating,
+    Live { ctl: ICoreWebView2Controller, wv: ICoreWebView2 },
+}
+
+struct Tab {
+    id: TabId,
+    generation: u32,
+    url: String,
+    title: String,
+    page: Page,
+    pending: Option<NewWindow>,
+    loading: bool,
+    suspended: bool,
+    suspending: bool,
+    audio: bool,
+    dirty: bool,
+    downloads: i32,
+    zoom: f64,
+    icon: Option<Icon>,
+    icon_png: Vec<u8>,
+    error: Option<String>,
+    probing: Option<String>,
+    warn: Option<String>,
+    raised: Option<(String, Instant)>,
+    hidden: Option<Instant>,
+    settle: Option<Instant>,
+    seen: u64,
+    recorded: String,
+    at: (String, i32),
+}
+
+impl Tab {
+    fn new(id: TabId, url: String, title: String) -> Self {
+        Tab {
+            id, generation: 0, url, title, page: Page::None, pending: None, loading: false, suspended: false,
+            suspending: false, audio: false, dirty: false, downloads: 0, zoom: 1.0, icon: None, icon_png: vec![],
+            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0),
+        }
+    }
+    fn wid(&self) -> Wid {
+        (self.id, self.generation)
+    }
+    fn is_start(&self) -> bool {
+        self.url.is_empty() && matches!(self.page, Page::None) && self.pending.is_none()
+    }
+    fn name(&self) -> &str {
+        if !self.title.is_empty() {
+            &self.title
+        } else if self.url.is_empty() {
+            tr!("New tab", "新しいタブ", "新标签页")
+        } else {
+            search::pretty(&self.url)
+        }
+    }
+    fn live(&self) -> Option<(&ICoreWebView2Controller, &ICoreWebView2)> {
+        match &self.page {
+            Page::Live { ctl, wv } => Some((ctl, wv)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit {
+    None,
+    Tab(TabId),
+    TabX(TabId),
+    TabR(TabId),
+    TabNew,
+    Back,
+    Forward,
+    Address,
+    Star,
+    Video,
+    Key,
+    Ext,
+    Pin(usize),
+    Downloads,
+    Books,
+    Mark(usize),
+    MarkMore,
+    MarkBar,
+    Book(usize),
+    BookPane,
+    BookEdge,
+    BookSearch,
+    BookNew,
+    BookClose,
+    Profile,
+    Menu,
+    Min,
+    Max,
+    Close,
+    Warn(TabId, bool),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Env {
+    None,
+    Starting,
+    Ready,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum How {
+    Here,
+    Tab,
+    Split,
+}
+
+struct App {
+    hwnd: HWND,
+    profile: Profile,
+    store: Store,
+    cfg: Config,
+    keys: Rc<KeyMap>,
+    colors: Colors,
+    theme: String,
+    dark: bool,
+    trying: bool,
+    trying_font: bool,
+    fonts: Vec<String>,
+    fetching: bool,
+    two_rows: bool,
+    pins: Vec<(String, Option<Icon>)>,
+    font: Font,
+    pal_font: Font,
+    env_state: Env,
+    env: Option<ICoreWebView2Environment>,
+    tabs: Vec<Tab>,
+    clock: u64,
+    layout: Node,
+    focus: TabId,
+    sidebar: bool,
+    books: bool,
+    books_w: Option<f32>,
+    marks: bool,
+    edge: Option<i32>,
+    book_scroll: usize,
+    icons: Icons,
+    grab: Option<Grab>,
+    band: Option<Band>,
+    book_sel: Vec<Vec<usize>>,
+    renaming: Vec<usize>,
+    scroll: usize,
+    keep: Vec<String>,
+    closed: Vec<(String, String)>,
+    pal: Palette,
+    addr: Address,
+    minimized: bool,
+    fullscreen: Option<WINDOWPLACEMENT>,
+    page_full: Option<TabId>,
+    sites: HashSet<String>,
+    logins: Vec<String>,
+    added: Vec<Added>,
+    downloads: Downloads,
+    found: Vec<Found>,
+    jobs: VecDeque<Job>,
+    job_busy: bool,
+    helper: Page,
+    middle: Option<Instant>,
+    hot: Hit,
+    grown: Option<TabId>,
+    press: Hit,
+    notice: Option<(String, Instant)>,
+    addr_auto: bool,
+    addr_left: bool,
+    ram: Option<u64>,
+    held: u64,
+    before: HashMap<u32, u64>,
+    gave: Option<Instant>,
+    give_gap: u64,
+    covered_since: Option<Instant>,
+    covered: bool,
+    trimmed: Option<Instant>,
+    trim_gap: u64,
+    save: bool,
+    font_name: String,
+    font_size: f32,
+    ui_size: usize,
+    marked: bool,
+    book_rev: u32,
+    saved: Vec<(isize, Session)>,
+    tear: Option<(TabId, POINT)>,
+    grip: Option<(i32, i32)>,
+    carried: bool,
+    alone: bool,
+    gone: bool,
+}
+
+pub fn run() {
+    unsafe {
+        lang::choose("");
+        let mut args: VecDeque<String> = std::env::args().skip(1).collect();
+        let mut picked = None;
+        if args.front().is_some_and(|a| a == "--profile") {
+            args.pop_front();
+            let id = args.pop_front().unwrap_or_default();
+            let Some(p) = Store::profiles(&data_dir("APPDATA")).into_iter().find(|p| p.id == id) else {
+                MessageBoxW(None, &HSTRING::from(tr!("The specified profile was not found.", "指定されたプロファイルが見つかりません。", "找不到指定的用户配置。")), w!("Kanso"), MB_ICONERROR);
+                return;
+            };
+            picked = Some(p);
+        }
+        let arg = args.pop_front().and_then(|a| search::as_url(&a));
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        start_gdiplus();
+        if picked.is_none() {
+            let first = Store::first_time(&data_dir("APPDATA"));
+            let store = Store::open(data_dir("APPDATA"), "");
+            lang::choose(&store.config().0.general.language);
+            let last = store.last_profile();
+            if first && FindWindowW(&class_name(&last), None).is_err() {
+                if setup::focus_existing() || !setup::ask(&Store::open(data_dir("APPDATA"), &last.id)) {
+                    return;
+                }
+                picked = Some(last);
+            } else if !store.ask_profile() || arg.is_some() && FindWindowW(&class_name(&last), None).is_ok() {
+                picked = Some(last);
+            } else if arg.is_none() && picker::focus_existing() {
+                return;
+            } else {
+                picked = picker::choose(&store, &store.config().0);
+            }
+        }
+        let Some(profile) = picked else { return };
+        browser::follow_exe();
+        Store::open(data_dir("APPDATA"), &profile.id).set_last_profile(&profile);
+        let _mutex = CreateMutexW(None, true, &HSTRING::from(format!("Local\\KansoBrowser{}", profile.id)));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            forward(&profile, arg.as_deref().unwrap_or(""));
+            return;
+        }
+        if let Err(e) = start(profile, arg) {
+            let m = wide(&trf!("Kanso could not start.\n{}", "起動できませんでした。\n{}", "无法启动。\n{}", e.message()));
+            MessageBoxW(None, PCWSTR(m.as_ptr()), w!("Kanso"), MB_ICONERROR);
+            return;
+        }
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if maker::key(&m) || settings::key(&m) {
+                continue;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        let apps = APPS.take();
+        drop(apps);
+    }
+}
+
+unsafe fn forward(profile: &Profile, url: &str) {
+    unsafe {
+        let Ok(h) = FindWindowW(&class_name(profile), None) else { return };
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let _ = AllowSetForegroundWindow(pid);
+        let data: Vec<u16> = url.encode_utf16().collect();
+        let cd = COPYDATASTRUCT { dwData: 0x4B41, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
+        SendMessageW(h, WM_COPYDATA, None, Some(LPARAM(&cd as *const _ as isize)));
+    }
+}
+
+fn color_menus(dark: bool) {
+    use windows::Win32::System::LibraryLoader::*;
+    thread_local! {
+        static NOW: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+    if NOW.replace(Some(dark)) == Some(dark) {
+        return;
+    }
+    unsafe {
+        let Ok(lib) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
+        let find = |n: usize| GetProcAddress(lib, windows::core::PCSTR(n as *const u8));
+        if let (Some(mode), Some(flush)) = (find(135), find(136)) {
+            let mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(mode);
+            let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+            mode(if dark { 2 } else { 3 });
+            flush();
+        }
+    }
+}
+
+pub fn color_frame(hwnd: HWND, c: Colors, dark: bool) {
+    BG.set(cref(c.bg));
+    color_menus(dark);
+    for (a, v) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32),
+        (DWMWA_CAPTION_COLOR, cref(c.bg).0),
+        (DWMWA_TEXT_COLOR, cref(c.text).0),
+        (DWMWA_BORDER_COLOR, cref(c.line).0),
+    ] {
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, a, &v as *const _ as *const _, 4);
+        }
+    }
+}
+
+pub fn class_name(p: &Profile) -> HSTRING {
+    HSTRING::from(format!("KansoMain{}", p.id))
+}
+
+fn data_dir(var: &str) -> PathBuf {
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("kanso")
+}
+
+unsafe fn make_window(profile: &Profile) -> windows::core::Result<HWND> {
+    unsafe {
+        let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = class_name(profile);
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: inst,
+            lpszClassName: PCWSTR(class.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: LoadIconW(Some(inst), PCWSTR(1 as _)).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0), &class, w!("Kanso"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800, None, None, Some(inst), None,
+        )?;
+        WINDOWS.set(WINDOWS.get() + 1);
+        let _ = taskbar::separate(hwnd, profile);
+        Ok(hwnd)
+    }
+}
+
+fn restored(ses: &Session, seen: &mut HashSet<TabId>) -> (Vec<Tab>, Option<Node>) {
+    let tabs: Vec<Tab> = ses
+        .tabs
+        .iter()
+        .filter(|t| seen.insert(t.id))
+        .map(|t| Tab { at: (t.url.clone(), t.at), ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
+        .collect();
+    let mut layout = ses.layout.clone();
+    for id in ses.layout.iter().flat_map(|l| l.leaves()) {
+        if !tabs.iter().any(|t| t.id == id) {
+            layout = layout.and_then(|l| l.without(id));
+        }
+    }
+    (tabs, layout)
+}
+
+unsafe fn put_back(hwnd: HWND, ses: &Session) {
+    if let Some([x, y, w, h]) = ses.window {
+        let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        unsafe {
+            if w >= 300 && h >= 200 && !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_invalid() {
+                let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
+
+unsafe fn reveal(hwnd: HWND, maximized: bool) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        let _ = ShowWindow(hwnd, if maximized { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        SetTimer(Some(hwnd), TIMER, 5000, None);
+    }
+    post_to(hwnd, Ev::Resized);
+}
+
+unsafe fn start(profile: Profile, arg: Option<String>) -> windows::core::Result<()> {
+    unsafe {
+        let store = Store::open(data_dir("APPDATA"), &profile.id);
+        let (cfg, cfg_err) = store.config();
+        lang::choose(&cfg.general.language);
+        let keys = Rc::new(KeyMap::new(&cfg.keys));
+        KEYS.set(keys.clone());
+        let ses = store.session();
+        secure::set_on(cfg.general.warn_http);
+        let theme = theme::load(&store.dir, &cfg.theme);
+        let hwnd = make_window(&profile)?;
+        MAIN.set(hwnd);
+
+        let startup = store.startup(cfg.general.restore);
+        let back = startup != Startup::Start;
+        let mut seen = HashSet::new();
+        let (mut tabs, layout) = if back { restored(&ses, &mut seen) } else { (vec![], None) };
+        let more: Vec<_> = ses.more.iter().filter(|_| back).map(|s| (s, restored(s, &mut seen))).filter(|m| !m.1.0.is_empty()).collect();
+        NEXT.set(seen.iter().max().unwrap_or(&0) + 1);
+        let both = startup == Startup::Both && arg.is_none() && tabs.iter().any(|t| !t.url.is_empty());
+        let layout = if both || tabs.is_empty() {
+            tabs.push(Tab::new(next_id(), String::new(), String::new()));
+            None
+        } else {
+            layout
+        };
+        let mut app = App::make(hwnd, profile, store, cfg, keys, theme, &ses, tabs, layout)?;
+        app.downloads = Downloads::load(&app.store.dir);
+        app.keep = ses.keep.clone();
+        if let Some(e) = cfg_err.or_else(|| app.keys.errors.first().cloned()) {
+            app.say(&e);
+        }
+        put_back(hwnd, &ses);
+        if let Some(v) = vault::load(&app.store.dir) {
+            app.sites = v.into_iter().map(|l| l.site).collect();
+        }
+        app.added = read_json(&app.store.dir.join("extensions.json"));
+        app.refresh_pins();
+        app.want_icons();
+        app.check_ad_block();
+        app.update_caption();
+        let mut apps = vec![];
+        for (s, (tabs, layout)) in more {
+            let b = app.sibling(s, tabs, layout)?;
+            put_back(b.hwnd, s);
+            b.update_caption();
+            apps.push((b, s.maximized));
+        }
+        let extra: Vec<_> = apps.iter().map(|a| (a.0.hwnd, a.1)).collect();
+        HOLDER.set(hwnd);
+        APPS.set(std::iter::once(app).chain(apps.into_iter().map(|a| a.0)).collect());
+        for (h, max) in extra {
+            reveal(h, max);
+        }
+        reveal(hwnd, ses.maximized);
+        if let Some(u) = arg {
+            post_to(hwnd, Ev::OpenExternal(u));
+        }
+        post_to(hwnd, Ev::Tick);
+        Ok(())
+    }
+}
+
+struct Areas {
+    strip: Rc4,
+    marks: Option<Rc4>,
+    side: Option<Rc4>,
+    books: Option<Rc4>,
+    panes: Rc4,
+}
+
+struct Bar {
+    back: Rc4,
+    forward: Rc4,
+    tabs_x: i32,
+    address: Rc4,
+    star: Rc4,
+    video: Rc4,
+    key: Rc4,
+    ram: Rc4,
+    ext: Rc4,
+    pins: Vec<Rc4>,
+    downloads: Rc4,
+    books: Rc4,
+    profile: Rc4,
+    menu: Rc4,
+}
+
+fn center(r: Rc4, s: i32) -> Rc4 {
+    Rc4 { x: r.x + (r.w - s) / 2, y: r.y + (r.h - s) / 2, w: s, h: s }
+}
+
+impl App {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn make(
+        hwnd: HWND, profile: Profile, store: Store, cfg: Config, keys: Rc<KeyMap>, theme: String, ses: &Session, tabs: Vec<Tab>, layout: Option<Node>,
+    ) -> windows::core::Result<App> {
+        unsafe {
+            let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+            let (colors, dark) = theme::colors(&theme, &cfg.theme);
+            color_frame(hwnd, colors, dark);
+            let layout = layout.unwrap_or_else(|| Node::Leaf(tabs.last().expect("at least one tab is required").id));
+            let store_two_rows = store.two_rows();
+            let focus = Some(ses.focus).filter(|f| layout.contains(*f)).unwrap_or_else(|| layout.leaves()[0]);
+            let icons = Icons::new(store.dir.join("icons"));
+            let app = App {
+                hwnd,
+                profile,
+                font: Font::new(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
+                pal_font: list_font(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
+                pal: Palette::new(hwnd, inst, colors)?,
+                addr: Address::new(hwnd, inst, colors)?,
+                store, colors, theme, dark, trying: false, trying_font: false, fonts: vec![], env_state: Env::None, env: None, tabs, clock: 0, layout, focus,
+                sidebar: ses.sidebar.unwrap_or(false),
+                books: ses.books,
+                marks: ses.marks,
+                books_w: ses.books_w.filter(|w| w.is_finite()),
+                edge: None,
+                book_scroll: 0,
+                icons,
+                grab: None,
+                band: None,
+                book_sel: vec![],
+                renaming: vec![],
+                fetching: false,
+                scroll: 0,
+                keep: vec![],
+                closed: vec![],
+                minimized: false,
+                fullscreen: None,
+                page_full: None,
+                sites: HashSet::new(),
+                logins: vec![],
+                added: vec![],
+                downloads: Downloads::blank(),
+                two_rows: store_two_rows,
+                pins: vec![],
+                found: vec![],
+                jobs: VecDeque::new(),
+                job_busy: false,
+                helper: Page::None,
+                middle: None,
+                hot: Hit::None,
+                grown: None,
+                press: Hit::None,
+                notice: None,
+                addr_auto: false,
+                addr_left: false,
+                ram: None,
+                held: 0,
+                before: HashMap::new(),
+                gave: None,
+                give_gap: GIVE_GAP,
+                covered_since: None,
+                covered: false,
+                trimmed: None,
+                trim_gap: TRIM_GAP,
+                save: false,
+                font_name: cfg.theme.font.clone(),
+                font_size: cfg.theme.font_size,
+                ui_size: cfg.theme.size(),
+                marked: false,
+                book_rev: 0,
+                saved: vec![],
+                tear: None,
+                grip: None,
+                carried: false,
+                alone: true,
+                gone: false,
+                cfg,
+                keys,
+            };
+            Ok(app)
+        }
+    }
+
+    unsafe fn sibling(&self, ses: &Session, tabs: Vec<Tab>, layout: Option<Node>) -> windows::core::Result<App> {
+        unsafe {
+            let hwnd = make_window(&self.profile)?;
+            App::make(hwnd, self.profile.clone(), self.store.blank(), self.cfg.clone(), self.keys.clone(), self.theme.clone(), ses, tabs, layout)
+        }
+    }
+
+    fn trade(&mut self, o: &mut App) {
+        macro_rules! swap {
+            ($($f:ident)*) => { $(std::mem::swap(&mut self.$f, &mut o.$f);)* };
+        }
+        swap!(store cfg downloads added pins sites keep closed icons env env_state jobs job_busy helper fetching
+            ram held before gave give_gap trimmed trim_gap saved);
+    }
+
+    fn take_tab(&mut self, id: TabId) -> Option<Tab> {
+        if self.page_full == Some(id) {
+            self.set_page_full(None);
+        }
+        if self.layout.contains(id) {
+            if self.layout.leaves().len() > 1 {
+                self.remove_pane(id);
+            } else {
+                let next = self.tabs.iter().filter(|t| t.id != id).max_by_key(|t| t.seen)?.id;
+                self.layout.replace(id, next);
+                self.focus_pane(next);
+            }
+        }
+        let i = self.tabs.iter().position(|t| t.id == id)?;
+        let t = self.tabs.remove(i);
+        self.save = true;
+        self.arrange();
+        Some(t)
+    }
+
+    fn adopt(&mut self, t: Tab, at: usize) {
+        let (id, w, probing) = (t.id, t.wid(), t.probing.clone());
+        if let Some((c, _)) = t.live() {
+            unsafe {
+                let _ = c.SetParentWindow(self.hwnd);
+                let _ = c.NotifyParentWindowPositionChanged();
+            }
+        }
+        self.tabs.insert(at.min(self.tabs.len()), t);
+        if let Some(u) = probing {
+            secure::probe(w, u, self.hwnd, WM_PROBE);
+        }
+        self.show_tab(id);
+        self.save = true;
+    }
+
+    fn normal_size(&self) -> (i32, i32) {
+        let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let mut r = RECT::default();
+        unsafe {
+            if IsZoomed(self.hwnd).as_bool() {
+                let _ = GetWindowPlacement(self.hwnd, &mut wp);
+                r = wp.rcNormalPosition;
+            } else {
+                let _ = GetWindowRect(self.hwnd, &mut r);
+            }
+        }
+        (r.right - r.left, r.bottom - r.top)
+    }
+
+    fn place_under(&mut self, p: POINT, (w, h): (i32, i32)) {
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, None, p.x, p.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            let d = GetDpiForWindow(self.hwnd).max(96);
+            self.font = Font::new(&self.cfg.theme, d);
+            self.pal_font = list_font(&self.cfg.theme, d);
+            let r = self.tab_rects(self.areas().strip).into_iter().find(|t| t.0 == self.focus).map_or(Rc4 { x: 0, y: 0, w: 0, h: 0 }, |t| t.1);
+            let mut at = POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+            let _ = ClientToScreen(self.hwnd, &mut at);
+            let (x, y) = (p.x - (at.x - p.x), p.y - (at.y - p.y));
+            let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        self.arrange();
+    }
+
+    fn pull_tab(&mut self, x: i32, y: i32) -> bool {
+        let (Hit::Tab(id), Some(from)) = (self.press, self.grip) else { return false };
+        let (c, row, m) = (self.client(), self.rows(self.areas().strip).0, self.font.lh);
+        let out = y < row.y - m || y >= row.y + row.h + m || x < -m || x >= c.w + m;
+        let whole = self.tabs.len() == 1 && (x - from.0).abs().max((y - from.1).abs()) > m / 2 && !unsafe { IsZoomed(self.hwnd) }.as_bool();
+        if !(out || whole) || self.fullscreen.is_some() {
+            return false;
+        }
+        let mut p = POINT { x, y };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut p);
+            let _ = ReleaseCapture();
+        }
+        (self.press, self.hot, self.grip, self.carried) = (Hit::None, Hit::None, None, false);
+        self.tear = Some((id, p));
+        true
+    }
+
+    fn keep_grip(&mut self) {
+        if button() {
+            unsafe { SetCapture(self.hwnd) };
+        } else if std::mem::take(&mut self.carried) {
+            (self.press, self.grip) = (Hit::None, None);
+            self.focus_page();
+            self.redraw();
+        }
+    }
+
+    fn client(&self) -> Rc4 {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut r);
+        }
+        Rc4 { x: 0, y: 0, w: r.right, h: r.bottom }
+    }
+
+    fn stacked(&self) -> bool {
+        self.two_rows
+    }
+
+    fn areas(&self) -> Areas {
+        let c = self.client();
+        let (cw, lh) = (self.font.cw, self.font.lh);
+        let row = if self.fullscreen.is_some() { 0 } else { lh * 5 / 3 * if self.stacked() { 2 } else { 1 } };
+        let strip = Rc4 { h: row, ..c };
+        let marks = (self.marks && row > 0).then_some(Rc4 { y: row, h: lh * 3 / 2, ..c });
+        let row = row + marks.map_or(0, |m| m.h);
+        let body = Rc4 { y: row, h: (c.h - row).max(0), ..c };
+        let sw = (34 * cw).min(c.w / 3);
+        let side = (self.sidebar && c.w > 70 * cw).then_some(Rc4 { w: sw, ..body });
+        let off = side.map_or(0, |s| s.w);
+        let bw = self.books_w.map_or((42 * cw).min(c.w / 3), |w| (w * cw as f32) as i32).min(c.w - 40 * cw).max(BOOKS_MIN * cw);
+        let on = self.books && self.fullscreen.is_none() && c.w > 70 * cw;
+        let books = on.then_some(Rc4 { x: c.w - bw, w: bw, ..body });
+        let w = body.w - off - books.map_or(0, |b| b.w);
+        Areas { strip, marks, side, books, panes: Rc4 { x: off, w, ..body } }
+    }
+
+    fn rows(&self, s: Rc4) -> (Rc4, Rc4) {
+        if !self.stacked() {
+            return (s, s);
+        }
+        let h = s.h / 2;
+        (Rc4 { h, ..s }, Rc4 { y: s.y + h, h: s.h - h, ..s })
+    }
+
+    fn caption_buttons(&self, s: Rc4) -> [(Hit, Rc4); 3] {
+        let s = self.rows(s).0;
+        let w = self.font.lh * 23 / 12;
+        let at = |i: i32| Rc4 { x: s.x + s.w - w * (3 - i), w, ..s };
+        [(Hit::Min, at(0)), (Hit::Max, at(1)), (Hit::Close, at(2))]
+    }
+
+    fn tab_rects(&self, s: Rc4) -> Vec<(TabId, Rc4)> {
+        let lh = self.font.lh;
+        let (x0, x1) = if self.stacked() {
+            (s.x + self.font.cw / 2, self.caption_buttons(s)[0].1.x)
+        } else {
+            let b = self.bar_rects(s);
+            (b.tabs_x, b.address.x)
+        };
+        let s = self.rows(s).0;
+        let avail = (x1 - x0 - lh * 7 / 2).max(0);
+        let focus = self.tabs.iter().position(|t| t.id == self.focus).unwrap_or(0);
+        let (first, n, full, small) = tab_widths(self.tabs.len(), focus, avail, lh);
+        let gap = lh / 5;
+        let mut x = x0;
+        self.tabs[first..first + n]
+            .iter()
+            .map(|t| {
+                let wide = t.id == self.focus || self.grown == Some(t.id);
+                let r = Rc4 { x, y: s.y + gap, w: if wide { full } else { small }, h: s.h - 2 * gap };
+                x += r.w;
+                (t.id, r)
+            })
+            .collect()
+    }
+
+    fn tab_new_rect(&self, s: Rc4) -> Rc4 {
+        let lh = self.font.lh;
+        let (w, gap) = (lh * 3 / 2, lh / 5);
+        let end = self.tab_rects(s).last().map_or(s.x, |t| t.1.x + t.1.w);
+        let s = self.rows(s).0;
+        Rc4 { x: end + lh / 6, y: s.y + gap, w, h: s.h - 2 * gap }
+    }
+
+    fn set_hot(&mut self, h: Hit) {
+        self.hot = h;
+        self.grown = match h {
+            Hit::Tab(id) | Hit::TabX(id) | Hit::TabR(id) => Some(id),
+            Hit::TabNew => self.grown,
+            _ => None,
+        };
+    }
+
+    fn tab_x(&self, id: TabId, r: Rc4) -> Option<Rc4> {
+        let lh = self.font.lh;
+        (r.w > lh * 4 || id == self.focus).then(|| {
+            let s = lh * 5 / 6;
+            Rc4 { x: r.x + r.w - s - lh / 4, y: r.y + (r.h - s) / 2, w: s, h: s }
+        })
+    }
+
+    fn tab_reload(&self, id: TabId, r: Rc4) -> Option<Rc4> {
+        let x = self.tab_x(id, r)?;
+        let ok = r.w > self.font.lh * 5 && self.tab(id).is_some_and(|t| !t.is_start());
+        ok.then_some(Rc4 { x: x.x - x.w - self.font.lh / 6, ..x })
+    }
+
+    fn can_move(&self) -> (bool, bool) {
+        let live = self.focused().live().map(|l| l.1);
+        (
+            live.is_some_and(|w| web::flag(|b| unsafe { w.CanGoBack(b) })),
+            live.is_some_and(|w| web::flag(|b| unsafe { w.CanGoForward(b) })),
+        )
+    }
+
+    fn bar_rects(&self, strip: Rc4) -> Bar {
+        let two = self.stacked();
+        let b = self.rows(strip).1;
+        let (cw, lh) = (self.font.cw, self.font.lh);
+        let s = lh * 4 / 3;
+        let y = b.y + (b.h - s) / 2;
+        let left = |i: i32| Rc4 { x: b.x + cw / 2 + i * (s + cw / 4), y, w: s, h: s };
+        let (can_back, can_forward) = self.can_move();
+        let hide = |r: Rc4, on: bool| if on { r } else { Rc4 { w: 0, ..r } };
+        let (f, r) = (can_back as i32, can_back as i32 + can_forward as i32);
+        let (back, forward) = (hide(left(0), can_back), hide(left(f), can_forward));
+        let tabs_x = left(r).x + cw / 4;
+        let end = if two { b.x + b.w } else { self.caption_buttons(strip)[0].1.x };
+        let menu = Rc4 { x: end - s - cw / 2, y, w: s, h: s };
+        let profile = Rc4 { x: menu.x - s - cw / 4, ..menu };
+        let books = Rc4 { x: profile.x - s - cw / 4, ..menu };
+        let downloads = Rc4 { x: books.x - s - cw / 4, ..menu };
+        let ext = Rc4 { x: downloads.x - s - cw / 4, ..menu };
+        let rw = if b.w > 90 * cw { 12 * cw } else { 0 };
+        let n = self.pins.len().min(((b.w - 70 * cw) / (s + cw / 4)).clamp(0, 10) as usize) as i32;
+        let pins: Vec<Rc4> = (0..n).map(|i| Rc4 { x: ext.x - (n - i) * (s + cw / 4), ..menu }).collect();
+        let ram = Rc4 { x: pins.first().map_or(ext.x, |p| p.x) - rw, w: rw, ..menu };
+        let (x0, x1) = (tabs_x, ram.x - cw);
+        let want = if self.addr.open { 60 * cw } else { (b.w * 2 / 25).max(30 * cw) };
+        let w = if two { x1 - x0 } else { want.min(x1 - x0 - lh * 7) }.max(0);
+        let x = x1 - w;
+        let address = if two {
+            let g = lh / 6;
+            Rc4 { x, y: b.y + g, w, h: (b.h - 1 - 2 * g).max(0) }
+        } else {
+            Rc4 { x, y: b.y, w, h: (b.h - 1).max(0) }
+        };
+        let i = if self.addr.open { 0 } else { lh * 7 / 6 };
+        let star = Rc4 { x: x + w - i - if two { cw / 2 } else { 0 }, w: i, ..address };
+        let v = if video::is_video(&self.focused().url) { i } else { 0 };
+        let video = Rc4 { x: star.x - v, w: v, ..star };
+        let key = Rc4 { x: video.x - i, ..star };
+        Bar { back, forward, tabs_x, address, star, video, key, ram, ext, pins, downloads, books, profile, menu }
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Hit {
+        let a = self.areas();
+        if a.strip.contains(x, y) {
+            if let Some(b) = self.caption_buttons(a.strip).iter().find(|b| b.1.contains(x, y)) {
+                return b.0;
+            }
+            let (top, bar) = self.rows(a.strip);
+            let on = |r: &Rc4| {
+                let y0 = if r.y >= bar.y { bar.y } else { top.y };
+                Rc4 { y: y0, h: r.y + r.h - y0, ..*r }.contains(x, y)
+            };
+            let b = self.bar_rects(a.strip);
+            if on(&b.key) && self.has_login() {
+                return Hit::Key;
+            }
+            if let Some(i) = b.pins.iter().position(&on) {
+                return Hit::Pin(i);
+            }
+            let list = [
+                (b.back, Hit::Back), (b.forward, Hit::Forward), (b.star, Hit::Star), (b.video, Hit::Video),
+                (b.address, Hit::Address), (b.ext, Hit::Ext), (b.downloads, Hit::Downloads), (b.books, Hit::Books), (b.profile, Hit::Profile), (b.menu, Hit::Menu),
+            ];
+            if let Some(i) = list.iter().find(|i| on(&i.0)) {
+                return i.1;
+            }
+            if on(&self.tab_new_rect(a.strip)) {
+                return Hit::TabNew;
+            }
+            return self.tab_rects(a.strip).iter().find(|t| on(&t.1)).map_or(Hit::None, |&(id, r)| {
+                if self.tab_x(id, r).is_some_and(|r| r.contains(x, y)) {
+                    Hit::TabX(id)
+                } else if self.tab_reload(id, r).is_some_and(|r| r.contains(x, y)) {
+                    Hit::TabR(id)
+                } else {
+                    Hit::Tab(id)
+                }
+            });
+        }
+        if let Some(m) = a.marks.filter(|m| m.contains(x, y)) {
+            let (list, more) = self.mark_rects(m);
+            let on = |r: &Rc4| (r.x..r.x + r.w).contains(&x);
+            if more.is_some_and(|r| on(&r)) {
+                return Hit::MarkMore;
+            }
+            return list.iter().position(on).map_or(Hit::MarkBar, Hit::Mark);
+        }
+        if let Some(b) = a.books.filter(|b| b.contains(x, y)) {
+            if x < b.x + self.font.cw {
+                return Hit::BookEdge;
+            }
+            if let Some(h) = self.book_buttons(b).into_iter().find(|i| i.1.contains(x, y)) {
+                return h.0;
+            }
+            return self.book_row_at(b, y).map_or(Hit::BookPane, Hit::Book);
+        }
+        if let Some((id, r)) = self.layout.rects(a.panes).into_iter().find(|(_, r)| r.contains(x, y))
+            && self.tab(id).is_some_and(|t| t.warn.is_some())
+            && let Some(b) = self.warn_buttons(self.inner(r)).iter().find(|b| b.1.contains(x, y))
+        {
+            return Hit::Warn(id, b.0);
+        }
+        Hit::None
+    }
+
+    fn inner(&self, r: Rc4) -> Rc4 {
+        if !self.is_split() {
+            return r;
+        }
+        let g = (self.font.lh / 12).max(1);
+        Rc4 { x: r.x + g, y: r.y + self.font.lh, w: (r.w - 2 * g).max(0), h: (r.h - self.font.lh - g).max(0) }
+    }
+
+    fn is_split(&self) -> bool {
+        matches!(self.layout, Node::Split { .. })
+    }
+
+    fn side_pad(&self) -> i32 {
+        self.font.lh / 4
+    }
+
+    fn side_rows(&self) -> usize {
+        self.areas().side.map_or(0, |s| ((s.h - 2 * self.side_pad()) / self.font.lh).max(0) as usize)
+    }
+
+    fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+    fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+    fn cur(&mut self, w: Wid) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.wid() == w)
+    }
+    fn focused(&self) -> &Tab {
+        self.tab(self.focus).expect("focus always points at an existing tab")
+    }
+
+    fn add_tab(&mut self, url: String, title: String) -> TabId {
+        let id = next_id();
+        let at = self.tabs.iter().position(|t| t.id == self.focus).map_or(self.tabs.len(), |i| i + 1);
+        self.tabs.insert(at, Tab::new(id, url, title));
+        self.save = true;
+        id
+    }
+
+    fn drop_tab(&mut self, id: TabId) {
+        if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+            let mut t = self.tabs.remove(i);
+            if let Some(p) = t.pending.take() {
+                p.finish(None);
+            }
+            if let Some((c, _)) = t.live() {
+                unsafe {
+                    let _ = c.Close();
+                }
+            }
+            if self.page_full == Some(id) {
+                self.set_page_full(None);
+            }
+        }
+        self.save = true;
+    }
+
+    fn show_tab(&mut self, id: TabId) {
+        if self.tab(id).is_none() {
+            return;
+        }
+        if !self.layout.contains(id) {
+            let old = self.focus;
+            self.layout.replace(old, id);
+            if self.is_split() && self.tab(old).is_some_and(|t| t.is_start()) {
+                self.drop_tab(old);
+            }
+        }
+        self.focus_pane(id);
+        self.addr_left = false;
+        self.arrange();
+    }
+
+    fn tab_at(&self, x: i32, y: i32) -> Option<TabId> {
+        match self.hit(x, y) {
+            Hit::Tab(id) | Hit::TabX(id) | Hit::TabR(id) => Some(id),
+            _ => self.side_tab(&self.areas(), x, y),
+        }
+    }
+
+    fn focus_pane(&mut self, id: TabId) {
+        if self.focus != id {
+            self.addr_left = false;
+        }
+        self.focus = id;
+        self.clock += 1;
+        let c = self.clock;
+        if let Some(t) = self.tab_mut(id) {
+            t.seen = c;
+        }
+        if self.page_full.is_some_and(|p| p != id) {
+            self.set_page_full(None);
+        }
+        let i = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+        let rows = self.side_rows().max(1);
+        if i < self.scroll {
+            self.scroll = i;
+        } else if i >= self.scroll + rows {
+            self.scroll = i + 1 - rows;
+        }
+        self.save = true;
+        self.update_caption();
+    }
+
+    fn close_tab(&mut self, id: TabId) {
+        let Some(t) = self.tab(id) else { return };
+        if !t.url.is_empty() {
+            let e = (t.url.clone(), t.title.clone());
+            self.closed.push(e);
+            if self.closed.len() > 50 {
+                self.closed.remove(0);
+            }
+        }
+        if self.layout.contains(id) {
+            if self.layout.leaves().len() > 1 {
+                self.remove_pane(id);
+            } else {
+                let next = self.tabs.iter().filter(|t| t.id != id).max_by_key(|t| t.seen).map(|t| t.id);
+                let next = next.unwrap_or_else(|| self.add_tab(String::new(), String::new()));
+                self.layout.replace(id, next);
+                self.focus_pane(next);
+            }
+        }
+        self.drop_tab(id);
+        self.arrange();
+        self.focus_page();
+    }
+
+    fn remove_pane(&mut self, id: TabId) {
+        let area = self.areas().panes;
+        let near = [Side::Left, Side::Up, Side::Right, Side::Down].iter().find_map(|s| self.layout.neighbor(id, *s, area));
+        if let Some(l) = self.layout.clone().without(id) {
+            self.layout = l;
+            if self.focus == id {
+                let n = near.unwrap_or_else(|| self.layout.leaves()[0]);
+                self.focus_pane(n);
+            }
+        }
+    }
+
+    fn split(&mut self, axis: Axis) -> TabId {
+        let id = self.add_tab(String::new(), String::new());
+        self.layout.split(self.focus, id, axis);
+        self.focus_pane(id);
+        self.arrange();
+        id
+    }
+
+    fn open(&mut self, url: String, how: How) {
+        match how {
+            How::Split => {
+                if !self.focused().is_start() {
+                    self.split(Axis::Row);
+                }
+            }
+            How::Tab => {
+                if !self.focused().is_start() {
+                    let id = self.add_tab(url, String::new());
+                    self.show_tab(id);
+                    self.focus_page();
+                    return;
+                }
+            }
+            How::Here => {}
+        }
+        let id = self.focus;
+        self.go(id, url);
+        self.arrange();
+        self.focus_page();
+    }
+
+    fn go(&mut self, id: TabId, url: String) {
+        let Some(t) = self.tab_mut(id) else { return };
+        t.error = None;
+        (t.warn, t.probing) = (None, None);
+        t.dirty = false;
+        if let Page::Live { wv, .. } = &t.page {
+            let u = wide(&url);
+            if unsafe { wv.Navigate(PCWSTR(u.as_ptr())) }.is_err() {
+                self.say(tr!("This URL cannot be opened", "このURLは開けません", "无法打开此网址"));
+                return;
+            }
+            t.loading = true;
+        } else {
+            t.title.clear();
+        }
+        t.url = url;
+        self.save = true;
+    }
+
+    fn ensure(&mut self, id: TabId) {
+        let Some(t) = self.tab(id) else { return };
+        if !matches!(t.page, Page::None) || t.error.is_some() || (t.url.is_empty() && t.pending.is_none()) {
+            return;
+        }
+        match self.env_state {
+            Env::Starting => {}
+            Env::None => self.start_env(),
+            Env::Ready => {
+                let t = self.tab_mut(id).unwrap();
+                t.generation += 1;
+                t.page = Page::Creating;
+                let w = t.wid();
+                self.create(w);
+            }
+        }
+    }
+
+    fn no_webview(&self) -> bool {
+        self.focused().error.as_deref() == Some(web::missing())
+    }
+
+    fn start_env(&mut self) {
+        self.env_state = Env::Starting;
+        if let Err(e) = web::create_environment(&data_dir("LOCALAPPDATA"), &self.cfg.memory.browser_args) {
+            post(Ev::EnvReady(Err(e)));
+        }
+    }
+
+    fn create(&self, w: Wid) {
+        let Some(env) = &self.env else { return };
+        let h = webview2_com::CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, c| {
+            post(Ev::Controller(w, match (r, c) {
+                (Ok(()), Some(c)) => Ok(c),
+                (Err(e), _) => Err(web::start_error(&e)),
+                _ => Err(tr!("Could not create the page", "ページを作成できません", "无法创建页面").into()),
+            }));
+            Ok(())
+        }));
+        if let Err(e) = unsafe { create_page(env, self.hwnd, &self.profile.id, &h) } {
+            post(Ev::Controller(w, Err(web::start_error(&e))));
+        }
+    }
+
+    fn controller_ready(&mut self, w: Wid, r: Result<ICoreWebView2Controller, String>) {
+        if w == HELPER {
+            let made = r.and_then(|ctl| unsafe {
+                let _ = ctl.SetIsVisible(false);
+                let _ = ctl.SetParentWindow(self.hwnd);
+                let wv = ctl.CoreWebView2().map_err(|e| e.message())?;
+                Ok(Page::Live { ctl, wv })
+            });
+            match made {
+                Ok(p) => {
+                    self.helper = p;
+                    self.run_jobs();
+                }
+                Err(e) => self.drop_jobs(&e),
+            }
+            return;
+        }
+        let keys = self.keys.clone();
+        let back = self.cur(w).map(|t| t.at.clone()).filter(|a| a.1 > 0 && self.tab(w.0).is_some_and(|t| t.url == a.0));
+        let o = PageOptions { dark: self.page_scheme(), save_passwords: self.cfg.general.save_passwords, back };
+        let size = self.inner(self.areas().panes);
+        let hwnd = self.hwnd;
+        let Some(t) = self.cur(w) else {
+            if let Ok(c) = r {
+                unsafe {
+                    let _ = c.Close();
+                }
+            }
+            return;
+        };
+        let made = r.and_then(|ctl| unsafe {
+            let _ = ctl.SetBounds(rect(size));
+            let _ = ctl.SetParentWindow(hwnd);
+            let wv = ctl.CoreWebView2().map_err(|e| e.message())?;
+            web::attach(w, &ctl, &wv, keys, &o).map_err(|e| e.message())?;
+            Ok((ctl, wv))
+        });
+        match made {
+            Err(e) => {
+                t.page = Page::None;
+                t.error = Some(e);
+                if let Some(p) = t.pending.take() {
+                    p.finish(None);
+                }
+            }
+            Ok((ctl, wv)) => {
+                t.suspended = false;
+                t.suspending = false;
+                t.audio = false;
+                t.dirty = false;
+                t.downloads = 0;
+                t.zoom = 1.0;
+                t.loading = true;
+                t.page = Page::Live { ctl, wv };
+            }
+        }
+        self.arrange();
+        if w.0 == self.focus {
+            self.focus_page();
+        }
+    }
+
+    fn discard(&mut self, id: TabId) {
+        let Some(t) = self.tab_mut(id) else { return };
+        if let Page::Live { ctl, .. } = std::mem::take(&mut t.page) {
+            unsafe {
+                let _ = ctl.Close();
+            }
+        }
+        t.generation += 1;
+        (t.warn, t.probing) = (None, None);
+        t.loading = false;
+        t.suspended = false;
+        t.suspending = false;
+        t.audio = false;
+        t.dirty = false;
+        t.downloads = 0;
+        if self.page_full == Some(id) {
+            self.set_page_full(None);
+        }
+    }
+
+    fn kept(&self, url: &str) -> bool {
+        site_in(&self.cfg.memory.keep, url) || site_in(&self.keep, url)
+    }
+
+    fn manage_memory(&mut self) {
+        for t in &mut self.tabs {
+            if t.loading || t.audio || t.suspended || t.suspending || t.settle.is_none_or(|s| s.elapsed().as_secs() < SETTLE) {
+                continue;
+            }
+            t.settle = None;
+            if let Some((_, wv)) = t.live() {
+                web::collect(wv);
+            }
+        }
+        let m = &self.cfg.memory;
+        let (s, d) = (m.suspend_after_sec, m.discard_after_min.saturating_mul(60));
+        let over = self.over_limit();
+        let (mut sleep, mut gone, mut extra) = (vec![], vec![], vec![]);
+        for t in &self.tabs {
+            let Some(since) = t.hidden.filter(|_| t.live().is_some()) else { continue };
+            if t.audio || t.loading || t.downloads > 0 || self.kept(&t.url) {
+                continue;
+            }
+            let age = since.elapsed().as_secs();
+            let shown = self.layout.contains(t.id);
+            let timeout = d > 0 && age >= d && !shown;
+            let tight = over && s > 0 && age >= if shown { s.max(AWAY_DISCARD) } else { s };
+            if !t.dirty && timeout {
+                gone.push(t.id);
+            } else if !t.dirty && tight {
+                extra.push((since, t.id));
+            } else if s > 0 && age >= s && !t.suspended && !t.suspending {
+                sleep.push(t.id);
+            }
+        }
+        extra.sort();
+        let n = extra.len().div_ceil(3);
+        gone.extend(extra.into_iter().take(n).map(|e| e.1));
+        for id in sleep {
+            if let Some(t) = self.tab_mut(id) {
+                t.suspending = true;
+                if let Some((_, wv)) = t.live() {
+                    web::suspend(t.wid(), wv);
+                }
+            }
+        }
+        let freed = !gone.is_empty();
+        for id in gone {
+            self.discard(id);
+        }
+        if !over {
+            self.trim_gap = TRIM_GAP;
+        } else if !freed && self.trimmed.is_none_or(|t| t.elapsed().as_secs() >= self.trim_gap) {
+            if let Some((_, wv)) = self.tabs.iter().filter(|t| t.hidden.is_none()).find_map(|t| t.live()) {
+                web::trim(wv);
+                self.trim_gap = if self.trimmed.is_some() { (self.trim_gap * 2).min(300) } else { TRIM_GAP };
+                self.trimmed = Some(Instant::now());
+            }
+        }
+    }
+
+    fn over_limit(&self) -> bool {
+        let limit = self.cfg.memory.limit_mb;
+        limit > 0 && self.held / 1_048_576 > limit
+    }
+
+    fn check_covered(&mut self) {
+        let s = self.cfg.memory.suspend_after_sec;
+        let now = s > 0 && !self.minimized && unsafe { is_covered(self.hwnd) };
+        if !now {
+            self.covered_since = None;
+        }
+        let since = now.then(|| *self.covered_since.get_or_insert_with(Instant::now));
+        let covered = since.is_some_and(|t| t.elapsed().as_secs() >= s);
+        if covered == self.covered {
+            return;
+        }
+        self.covered = covered;
+        unsafe {
+            if covered {
+                SetTimer(Some(self.hwnd), COVER_TIMER, 200, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), COVER_TIMER);
+            }
+        }
+        self.arrange();
+    }
+
+    fn measure_ram(&mut self) {
+        let mut pids = vec![std::process::id()];
+        if let Some(e) = &self.env {
+            pids.extend(web::process_ids(e));
+        }
+        let now: Vec<(u32, u64)> = pids.into_iter().filter_map(|p| Some((p, private_bytes(p)?))).collect();
+        self.before.retain(|p, _| now.iter().any(|n| n.0 == *p));
+        self.ram = Some(now.iter().map(|n| n.1).sum());
+        self.held = now.iter().map(|n| n.1.max(self.before.get(&n.0).copied().unwrap_or(0))).sum();
+    }
+
+    fn give_back(&mut self) {
+        let target = self.cfg.memory.target_mb;
+        let over = target > 0 && self.ram.is_some_and(|r| r / 1_048_576 > target);
+        if !over || self.gave.is_some_and(|t| t.elapsed().as_secs() < self.give_gap) || in_use() {
+            return;
+        }
+        if self.tabs.iter().any(|t| t.loading || matches!(t.page, Page::Creating) || t.hidden.is_none() && t.settle.is_some() && !t.audio) {
+            return;
+        }
+        self.release();
+        self.gave = Some(Instant::now());
+        self.give_gap = (self.give_gap * 10).min(GIVE_GAP_MAX);
+    }
+
+    fn release(&mut self) {
+        let Some(e) = &self.env else { return };
+        for p in web::process_ids(e) {
+            let Some(n) = private_bytes(p) else { continue };
+            if release_unused(p) {
+                self.before.insert(p, n);
+            }
+        }
+    }
+
+    fn give_back_loading(&mut self) {
+        let busy = self.tabs.iter().any(|t| t.live().is_some() && (t.loading || t.hidden.is_none() && t.settle.is_some_and(|s| s.elapsed().as_secs() < SETTLE)));
+        if !busy {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), LOAD_TIMER);
+            }
+            return;
+        }
+        self.measure_ram();
+        if self.ram.is_some_and(|r| r / 1_048_576 > self.cfg.memory.target_mb) {
+            self.release();
+        }
+    }
+
+    fn place_addr(&self) {
+        let (r, cw) = (self.bar_rects(self.areas().strip).address, self.font.cw);
+        self.addr.place(Rc4 { x: r.x + cw * 3 / 2, w: (r.w - 3 * cw).max(0), ..r }, &self.font);
+    }
+
+    fn open_addr(&mut self, text: &str) {
+        self.addr_left = false;
+        self.addr_auto = self.wants_addr();
+        if self.addr.open {
+            self.addr.focus();
+            return self.addr.select_all();
+        }
+        self.notice = None;
+        self.addr.open = true;
+        self.place_addr();
+        self.addr.show(text);
+        self.redraw();
+    }
+
+    fn close_addr(&mut self) {
+        if self.addr.open {
+            let back = self.addr.focused();
+            self.addr.hide();
+            self.redraw();
+            if back && self.wants_addr() {
+                unsafe {
+                    let _ = SetFocus(Some(self.hwnd));
+                }
+            } else if back {
+                self.focus_page();
+            }
+        }
+    }
+
+    fn arrange(&mut self) {
+        self.place_addr();
+        let area = self.areas().panes;
+        let full = self.page_full;
+        let client = self.client();
+        let rects: HashMap<TabId, Rc4> = match full {
+            Some(id) => HashMap::from([(id, client)]),
+            None => self.layout.rects(area).into_iter().map(|(t, r)| (t, self.inner(r))).collect(),
+        };
+        let minimized = self.minimized || self.covered;
+        let since = self.covered_since.filter(|_| self.covered);
+        for t in &mut self.tabs {
+            match rects.get(&t.id).filter(|_| !minimized) {
+                Some(r) => {
+                    if let Page::Live { ctl, .. } = &t.page {
+                        unsafe {
+                            let _ = ctl.SetBounds(rect(*r));
+                            let _ = ctl.SetIsVisible(t.warn.is_none());
+                        }
+                    }
+                    t.hidden = None;
+                    t.suspended = false;
+                    t.suspending = false;
+                }
+                None => {
+                    if let Page::Live { ctl, .. } = &t.page
+                        && !t.suspended
+                    {
+                        unsafe {
+                            let _ = ctl.SetIsVisible(false);
+                        }
+                    }
+                    t.hidden.get_or_insert_with(|| since.unwrap_or_else(Instant::now));
+                }
+            }
+        }
+        if !minimized {
+            for id in rects.into_keys() {
+                self.ensure(id);
+            }
+        }
+        let waiting: Vec<TabId> = self.tabs.iter().filter(|t| t.pending.is_some()).map(|t| t.id).collect();
+        for id in waiting {
+            self.ensure(id);
+        }
+        self.redraw();
+    }
+
+    fn redraw(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn say(&mut self, s: &str) {
+        self.notice = Some((s.into(), Instant::now()));
+        self.redraw();
+    }
+
+    fn update_caption(&self) {
+        let who = if self.profile.id.is_empty() { String::new() } else { trf!(" ({})", "（{}）", "（{}）", self.profile.name) };
+        let t = wide(&format!("{} - Kanso{who}", self.focused().name()));
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, PCWSTR(t.as_ptr()));
+        }
+    }
+
+    fn wants_addr(&self) -> bool {
+        !self.addr_left && self.focused().is_start() && self.fullscreen.is_none() && self.page_full.is_none()
+    }
+
+    fn focus_page(&mut self) {
+        if self.pal.open || self.minimized || unsafe { GetForegroundWindow() } != self.hwnd {
+            return;
+        }
+        if self.carried || DRAG.get() == self.hwnd {
+            return;
+        }
+        let want = self.wants_addr();
+        if self.addr.open && (want || !self.addr_auto) {
+            return self.addr.focus();
+        }
+        if want {
+            self.addr_auto = true;
+            self.addr.open = true;
+            self.place_addr();
+            self.addr.show("");
+            return self.redraw();
+        }
+        if self.addr.open {
+            self.addr.hide();
+            self.redraw();
+        }
+        unsafe {
+            match self.focused().live().filter(|_| self.focused().warn.is_none()) {
+                Some((c, _)) => {
+                    let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+                None => {
+                    if GetFocus() != self.hwnd {
+                        let _ = SetFocus(Some(self.hwnd));
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw(&self) {
+        paint(self.hwnd, &self.font, self.colors, |p, _| {
+            if self.page_full.is_some() {
+                return;
+            }
+            let a = self.areas();
+            if self.fullscreen.is_none() {
+                self.draw_strip(p, a.strip);
+                self.draw_bar(p, a.strip);
+            }
+            if let Some(m) = a.marks {
+                self.draw_marks(p, m);
+            }
+            if let Some(s) = a.side {
+                self.draw_side(p, s);
+            }
+            if let Some(b) = a.books {
+                self.draw_books(p, b);
+            }
+            for (id, r) in &self.layout.rects(a.panes) {
+                let Some(t) = self.tab(*id) else { continue };
+                if self.is_split() {
+                    let on = *id == self.focus;
+                    let (cw, lh) = (p.f.cw, p.f.lh);
+                    p.text(Rc4 { x: r.x + cw, y: r.y, w: r.w - 2 * cw, h: lh }, t.name(), if on { p.c.text } else { p.c.dim });
+                    if on {
+                        let i = self.inner(*r);
+                        let h = (lh / 12).max(2);
+                        p.fill(Rc4 { y: i.y - h, h, ..i }, p.c.accent);
+                    }
+                }
+                if t.warn.is_some() {
+                    self.draw_warn(p, self.inner(*r), t);
+                } else if t.live().is_none() {
+                    self.draw_empty(p, self.inner(*r), t);
+                }
+            }
+        });
+    }
+
+    fn draw_strip(&self, p: &Painter, s: Rc4) {
+        let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
+        let tabs = self.tab_rects(s);
+        let on = |h: Hit| self.hot == h;
+        for (id, slot) in tabs {
+            let Some(t) = self.tab(id) else { continue };
+            let cur = id == self.focus;
+            let over = on(Hit::Tab(id)) || on(Hit::TabX(id)) || on(Hit::TabR(id));
+            let full = cur || over;
+            let r = Rc4 { x: slot.x + 2, w: slot.w - 4, ..slot };
+            let d = lh * 2 / 3;
+            if cur {
+                let e = (lh / 12).max(1);
+                p.round(r, d, c.accent);
+                p.round(Rc4 { x: r.x + e, y: r.y + e, w: r.w - 2 * e, h: r.h - 2 * e }, d - 2 * e, c.tab);
+            } else {
+                p.round(r, d, if over { c.bar } else { c.panel });
+            }
+            let size = lh * 2 / 3;
+            let ic = Rc4 { x: r.x + if full { cw * 3 / 2 - 2 } else { cw * 3 / 4 }, y: r.y + (r.h - size) / 2, w: size, h: size };
+            let awake = self.layout.contains(id) || (t.live().is_some() && !t.suspended);
+            let mut end = r.x + r.w - if full { cw - 2 } else { cw / 2 };
+            if let Some(x) = self.tab_x(id, slot).filter(|_| over) {
+                p.glyph(x, "\u{E8BB}", if on(Hit::TabX(id)) { c.text } else { c.dim }, true);
+                end = x.x - cw / 2;
+                if let Some(r) = self.tab_reload(id, slot) {
+                    let s = if t.loading { Shape::Stop } else { Shape::Reload };
+                    icons::draw_sized(p, r, s, if on(Hit::TabR(id)) { c.text } else { c.dim }, lh * 3 / 5);
+                    end = r.x - cw / 2;
+                }
+            }
+            if ic.x + ic.w > end {
+                continue;
+            }
+            if t.audio {
+                p.glyph(ic, "\u{E767}", c.accent, false);
+            } else if t.loading || matches!(t.page, Page::Creating) {
+                p.glyph(ic, "\u{E895}", c.accent, false);
+            } else if let Some(i) = &t.icon {
+                p.icon(ic, i);
+            } else {
+                p.glyph(ic, "\u{E774}", c.dim, false);
+            }
+            let x = ic.x + ic.w + if full { cw } else { cw / 2 };
+            let (at, col) = (Rc4 { x, w: end - x, ..r }, if awake { c.text } else { c.dim });
+            let _ = if full { p.text(at, t.name(), col) } else { p.text_cut(at, t.name(), col) };
+        }
+        icons::draw_sized(p, self.tab_new_rect(s), Shape::Plus, if on(Hit::TabNew) { c.text } else { c.dim }, lh * 3 / 5);
+        let max = if unsafe { IsZoomed(self.hwnd) }.as_bool() { "\u{E923}" } else { "\u{E922}" };
+        for ((h, r), g) in self.caption_buttons(s).into_iter().zip(["\u{E921}", max, "\u{E8BB}"]) {
+            if on(h) {
+                p.fill(r, if h == Hit::Close { [0xC4, 0x2B, 0x1C] } else { c.sel });
+            }
+            p.glyph(r, g, c.text, true);
+        }
+    }
+
+    fn draw_bar(&self, p: &Painter, r: Rc4) {
+        let (cw, c) = (p.f.cw, p.c);
+        if !self.marks {
+            p.fill(Rc4 { y: r.y + r.h - 1, h: 1, ..r }, c.line);
+        }
+        let b = self.bar_rects(r);
+        let t = self.focused();
+        for (r, h, g) in [
+            (b.back, Hit::Back, Shape::Back),
+            (b.forward, Hit::Forward, Shape::Forward),
+            (b.ext, Hit::Ext, Shape::Puzzle),
+            (b.downloads, Hit::Downloads, Shape::Download),
+            (b.books, Hit::Books, Shape::Books),
+            (b.menu, Hit::Menu, Shape::Menu),
+        ] {
+            if r.w == 0 {
+                continue;
+            }
+            let busy = h == Hit::Downloads && self.downloads.busy();
+            icons::draw(p, r, g, if busy { c.accent } else { c.text });
+        }
+        for (i, (r, (_, ic))) in b.pins.iter().zip(&self.pins).enumerate() {
+            let s = p.f.lh * if self.hot == Hit::Pin(i) { 11 } else { 9 } / 10;
+            match ic {
+                Some(ic) => p.icon(center(*r, s), ic),
+                None => icons::draw(p, *r, Shape::Puzzle, c.dim),
+            }
+        }
+        if let Some(m) = self.ram.filter(|_| b.ram.w > 0) {
+            p.text_right(Rc4 { w: b.ram.w - cw, ..b.ram }, &format!("{} MB", m / 1_048_576), c.dim);
+        }
+        let col = if self.hot == Hit::Address && !self.addr.open { mix(c.well, c.text, 0.05) } else { c.well };
+        if self.stacked() {
+            p.round(b.address, b.address.h, col);
+        } else {
+            p.well(b.address, col);
+        }
+        let dot = center(b.profile, p.f.lh);
+        p.round(dot, dot.w, profile_color(&self.profile));
+        let head: String = self.profile.name.chars().take(1).collect();
+        p.text_center(dot, &head, [0xFF; 3]);
+        if self.addr.open {
+            return;
+        }
+        let mut l = Rc4 { x: b.address.x + cw * 3 / 2, w: b.address.w - 3 * cw, ..b.address };
+        if !t.url.is_empty() {
+            l.w = b.video.x - l.x - cw / 2;
+            if self.has_login() {
+                l.w = b.key.x - l.x - cw / 2;
+                p.glyph(b.key, "\u{E8D7}", c.text, false);
+            }
+            if b.video.w > 0 {
+                let on = video::is_light(&t.url);
+                icons::draw(p, b.video, Shape::Video, if on { c.accent } else if self.hot == Hit::Video { c.text } else { c.dim });
+            }
+            let on = self.store.bookmarked(&video::page(&t.url));
+            icons::draw(p, b.star, if on { Shape::StarOn } else { Shape::Star }, if on { c.accent } else if self.hot == Hit::Star { c.text } else { c.dim });
+            if t.warn.is_none() && secure::is_plain(&t.url) {
+                let s = p.f.lh * 4 / 5;
+                p.glyph(Rc4 { y: l.y + (l.h - s) / 2, w: s, h: s, ..l }, "\u{E785}", c.accent, false);
+                l.x += s + cw / 2;
+                l.w -= s + cw / 2;
+            }
+            let mut parts = vec![];
+            if (t.zoom - 1.0).abs() > 0.005 {
+                parts.push(format!("{:.0}%", t.zoom * 100.0));
+            }
+            if self.kept(&t.url) {
+                parts.push(tr!("Keep in memory", "破棄しない", "不清理").into());
+            }
+            while !parts.is_empty() && text_width(p.f, &parts.join("   ")) > l.w / 2 {
+                parts.pop();
+            }
+            let used = p.text_right(l, &parts.join("   "), c.dim);
+            l.w -= if used > 0 { used + cw } else { 0 };
+        }
+        if let Some((s, _)) = &self.notice {
+            let right = b.address.x + b.address.w;
+            let w = (text_width(p.f, s) + 5 * cw).min(right - b.tabs_x);
+            if w > b.address.w {
+                let wide = Rc4 { x: right - w, w, ..b.address };
+                p.fill(Rc4 { x: wide.x - cw, w: w + cw, ..wide }, c.bg);
+                l.x = wide.x + cw * 3 / 2;
+                p.well(wide, c.well);
+                l.w = w - 3 * cw;
+            }
+            p.text(l, s, c.accent);
+        } else if t.url.is_empty() {
+            p.text(l, tr!("Search or enter URL", "検索・URL", "搜索或输入网址"), c.dim);
+        } else {
+            let (head, rest) = t.url.split_at(t.url.find("://").map_or(0, |i| i + 3));
+            let rest = if search::host(&t.url).len() + 1 == rest.len() { rest.trim_end_matches('/') } else { rest };
+            let used = p.text(l, head, c.dim);
+            p.text(Rc4 { x: l.x + used, w: (l.w - used).max(0), ..l }, rest, c.text);
+        }
+    }
+
+    fn mark_rects(&self, b: Rc4) -> (Vec<Rc4>, Option<Rc4>) {
+        let (cw, lh) = (self.font.cw, self.font.lh);
+        let y = b.y + lh / 8;
+        let h = b.h - 1 - lh / 4;
+        let list = &self.store.bookmarks;
+        let more = Rc4 { x: b.x + b.w - lh * 3 / 2, y, w: lh * 4 / 3, h };
+        let mut x = b.x + cw / 2;
+        let mut out = vec![];
+        for (i, m) in list.iter().enumerate() {
+            let w = lh * 2 / 3 + cw * 5 / 2 + text_width(&self.font, m.name()).min(20 * cw);
+            let end = if i + 1 == list.len() { b.x + b.w - cw / 2 } else { more.x };
+            if x + w > end {
+                return (out, Some(more));
+            }
+            out.push(Rc4 { x, y, w, h });
+            x += w;
+        }
+        (out, None)
+    }
+
+    fn draw_marks(&self, p: &Painter, b: Rc4) {
+        let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
+        p.fill(Rc4 { y: b.y + b.h - 1, h: 1, ..b }, c.line);
+        let (rects, more) = self.mark_rects(b);
+        if self.store.bookmarks.is_empty() {
+            p.text(Rc4 { x: b.x + cw, w: b.w - 2 * cw, ..b }, tr!("Pages you add with the star appear here", "星の印で追加したページが、ここに並びます", "用星标添加的页面会显示在这里"), c.dim);
+        }
+        let grab = self.grab.as_ref().filter(|g| g.moved && matches!(self.press, Hit::Mark(_)));
+        let to = grab.and_then(|g| g.to.as_ref());
+        for (i, (r, m)) in rects.iter().zip(&self.store.bookmarks).enumerate() {
+            let into = to.is_some_and(|t| (t.row, t.side) == (i, 0));
+            if into || (grab.is_none() && self.hot == Hit::Mark(i)) {
+                p.round(*r, lh / 2, if into { c.line } else { c.sel });
+            }
+            let s = lh * 2 / 3;
+            let ic = Rc4 { x: r.x + cw * 3 / 4, y: r.y + (r.h - s) / 2, w: s, h: s };
+            let folder = m.children.is_some();
+            match self.icons.get(&m.url).filter(|_| !folder) {
+                Some(i) => p.icon(ic, i),
+                None => p.glyph(ic, if folder { "\u{E8B7}" } else { "\u{E774}" }, if folder { c.accent } else { c.dim }, false),
+            }
+            let x = ic.x + s + cw * 3 / 4;
+            p.text(Rc4 { x, w: r.x + r.w - x - cw / 2, ..*r }, m.name(), c.text);
+            if let Some(t) = to.filter(|t| t.row == i && t.side != 0) {
+                let w = (cw / 4).max(2);
+                p.fill(Rc4 { x: if t.side < 0 { r.x } else { r.x + r.w - w }, w, ..*r }, c.accent);
+            }
+        }
+        if let Some(r) = more {
+            if self.hot == Hit::MarkMore {
+                p.round(r, lh / 2, c.sel);
+            }
+            p.text_center(r, "»", c.text);
+        }
+    }
+
+    fn mark_drop(&self, x: i32, y: i32) -> Option<Drop> {
+        let b = self.areas().marks?;
+        if !(b.y - b.h..b.y + 2 * b.h).contains(&y) {
+            return None;
+        }
+        let (rects, _) = self.mark_rects(b);
+        let last = rects.len().checked_sub(1)?;
+        let i = rects.iter().position(|r| x < r.x + r.w).unwrap_or(last);
+        let part = (x - rects[i].x) * 4 / rects[i].w.max(1);
+        if (1..3).contains(&part) && self.store.bookmarks[i].children.is_some() {
+            return Some(Drop { parent: vec![i], at: usize::MAX, row: i, side: 0 });
+        }
+        let right = part >= 2;
+        Some(Drop { parent: vec![], at: i + right as usize, row: i, side: if right { 1 } else { -1 } })
+    }
+
+    fn mark_click(&mut self, i: usize, how: How) {
+        let Some(m) = self.store.bookmarks.get(i) else { return };
+        match &m.children {
+            Some(c) => self.mark_menu(self.links(c), Some(i)),
+            None => self.open(m.url.clone(), how),
+        }
+    }
+
+    fn links(&self, list: &[Bookmark]) -> Vec<MenuLink> {
+        let s = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(self.hwnd)) };
+        let link = |b: &Bookmark| MenuLink {
+            name: b.name().into(),
+            icon: self.icons.get(&b.url).filter(|_| b.children.is_none()).and_then(|i| i.bitmap(s)),
+            to: b.children.as_ref().map_or_else(|| Target::Page(b.url.clone()), |c| Target::Folder(self.links(c))),
+        };
+        list.iter().map(link).collect()
+    }
+
+    fn mark_menu(&self, links: Vec<MenuLink>, i: Option<usize>) {
+        let Some(b) = self.areas().marks else { return };
+        let (rects, more) = self.mark_rects(b);
+        let x = i.map_or(more, |i| rects.get(i).copied()).map_or(b.x, |r| r.x);
+        MENU.set(Some(Menu { at: POINT { x, y: b.y + b.h }, items: vec![], path: vec![], confirm: None, links }));
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_MENU, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn book_buttons(&self, b: Rc4) -> [(Hit, Rc4); 3] {
+        let s = self.font.lh * 4 / 3;
+        let at = |i: i32| Rc4 { x: b.x + b.w - self.font.cw / 2 - (3 - i) * s, y: b.y + self.font.lh / 3, w: s, h: s };
+        [(Hit::BookSearch, at(0)), (Hit::BookNew, at(1)), (Hit::BookClose, at(2))]
+    }
+
+    fn book_list(&self, b: Rc4) -> (Rc4, i32) {
+        let head = self.font.lh * 2;
+        (Rc4 { y: b.y + head, h: (b.h - head - self.font.lh / 2).max(0), ..b }, self.font.lh * 4 / 3)
+    }
+
+    fn book_row_at(&self, b: Rc4, y: i32) -> Option<usize> {
+        let (l, rh) = self.book_list(b);
+        let i = usize::try_from((y - l.y).div_euclid(rh)).ok().filter(|i| *i < (l.h / rh) as usize)? + self.book_scroll;
+        (i < books::rows(&self.store.bookmarks).len()).then_some(i)
+    }
+
+    fn draw_books(&self, p: &Painter, b: Rc4) {
+        let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
+        if self.edge.is_some() || self.hot == Hit::BookEdge {
+            p.fill(Rc4 { w: (cw / 2).max(3), ..b }, c.accent);
+        } else {
+            p.fill(Rc4 { w: 1, ..b }, c.line);
+        }
+        let buttons = self.book_buttons(b);
+        let head = buttons[0].1;
+        let title = if self.book_sel.len() > 1 { trf!("{} selected", "{} 件を選択中", "已选择 {} 项", self.book_sel.len()) } else { tr!("Bookmarks", "ブックマーク", "书签").into() };
+        p.text(Rc4 { x: b.x + 2 * cw, w: head.x - b.x - 3 * cw, ..head }, &title, c.text);
+        for ((h, r), g) in buttons.into_iter().zip(["\u{E721}", "\u{E8F4}", "\u{E8BB}"]) {
+            if self.hot == h {
+                p.round(r, r.w, c.line);
+            }
+            p.glyph(r, g, c.text, h == Hit::BookClose);
+        }
+        let (l, rh) = self.book_list(b);
+        let rows = books::rows(&self.store.bookmarks);
+        if rows.is_empty() {
+            let r = Rc4 { x: l.x + 2 * cw, w: l.w - 4 * cw, h: lh, ..l };
+            p.text(r, tr!("Nothing here yet. Add pages with the star", "まだありません。星の印で追加できます", "还没有书签。可以用星标添加"), c.dim);
+        }
+        let here = &self.focused().url;
+        let to = self.grab.as_ref().filter(|_| !matches!(self.press, Hit::Mark(_))).and_then(|g| g.to.as_ref());
+        let busy = self.grab.as_ref().is_some_and(|g| g.moved) || self.band.as_ref().is_some_and(|b| b.moved);
+        for (i, row) in rows.iter().enumerate().skip(self.book_scroll).take((l.h / rh) as usize) {
+            let r = Rc4 { x: l.x + cw, y: l.y + (i - self.book_scroll) as i32 * rh, w: l.w - 2 * cw, h: rh };
+            let folder = row.item.children.is_some();
+            if to.is_some_and(|t| (t.row, t.side) == (i, 0)) {
+                p.round(r, lh / 2, c.line);
+            } else if self.book_sel.contains(&row.path) {
+                p.fill(r, c.sel);
+                p.fill(Rc4 { w: (cw / 3).max(2), ..r }, c.accent);
+            } else if self.hot == Hit::Book(i) && !busy {
+                p.round(r, lh / 2, c.sel);
+            }
+            let s = lh * 5 / 6;
+            let mut x = r.x + self.book_indent(row.path.len());
+            let at = |x: i32| Rc4 { x, y: r.y + (rh - s) / 2, w: s, h: s };
+            if folder {
+                p.glyph(at(x), if row.item.open { "\u{E70D}" } else { "\u{E76C}" }, c.dim, true);
+            }
+            x += s + cw / 4;
+            match self.icons.get(&row.item.url) {
+                Some(i) if !folder => p.icon(at(x), i),
+                _ => {
+                    p.glyph(at(x), if folder { "\u{E8B7}" } else { "\u{E774}" }, if folder { c.accent } else { c.dim }, false);
+                }
+            }
+            x += s + cw;
+            let end = r.x + r.w - cw / 2;
+            let t = Rc4 { x, y: r.y + (rh - lh) / 2, w: (end - x).max(0), h: lh };
+            p.text(t, row.item.name(), if !folder && row.item.url == *here { c.accent } else { c.text });
+            if let Some(t) = to.filter(|t| t.row == i && t.side != 0) {
+                let y = if t.side < 0 { r.y } else { r.y + rh };
+                let dx = self.book_indent(t.parent.len() + 1);
+                p.fill(Rc4 { x: r.x + dx, y: y - 1, w: r.w - dx, h: 3 }, c.accent);
+            }
+        }
+        if let Some(d) = self.band.as_ref().filter(|d| d.moved) {
+            let y = |y: i32| (y - self.book_scroll as i32 * rh + l.y).clamp(l.y, l.y + l.h);
+            let x = |x: i32| x.clamp(l.x + 2, l.x + l.w - 2);
+            let (x0, x1) = (x(d.from.0.min(d.to.0)), x(d.from.0.max(d.to.0)));
+            let (y0, y1) = (y(d.from.1.min(d.to.1)), y(d.from.1.max(d.to.1)));
+            let r = Rc4 { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+            for e in [Rc4 { h: 1, ..r }, Rc4 { y: y1, h: 1, ..r }, Rc4 { w: 1, ..r }, Rc4 { x: x1, w: 1, ..r }] {
+                p.fill(e, c.accent);
+            }
+        }
+    }
+
+    fn book_indent(&self, depth: usize) -> i32 {
+        self.font.cw / 2 + (depth as i32 - 1) * self.font.lh * 5 / 6
+    }
+
+    fn on_book_name(&self, b: Rc4, i: usize, x: i32) -> bool {
+        let f = &self.font;
+        books::rows(&self.store.bookmarks).get(i).is_some_and(|r| {
+            let icons = 2 * (f.lh * 5 / 6) + f.cw * 9 / 4;
+            x < b.x + f.cw + self.book_indent(r.path.len()) + icons + text_width(f, r.item.name())
+        })
+    }
+
+    fn book_press(&mut self, b: Rc4, x: i32, y: i32) {
+        let row = match self.press {
+            Hit::Book(i) => books::rows(&self.store.bookmarks).get(i).map(|r| (i, r.path.clone())),
+            _ => None,
+        };
+        (self.grab, self.band) = (None, None);
+        match row {
+            Some((i, path)) if self.book_sel.contains(&path) || self.on_book_name(b, i, x) => {
+                let paths = if self.book_sel.contains(&path) { self.book_sel.clone() } else { vec![path] };
+                self.grab = Some(Grab { paths, from: (x, y), moved: false, to: None });
+            }
+            _ => {
+                let (l, rh) = self.book_list(b);
+                let p = (x, y - l.y + self.book_scroll as i32 * rh);
+                self.band = Some(Band { from: p, to: p, moved: false });
+            }
+        }
+        self.capture();
+    }
+
+    fn capture(&self) {
+        unsafe {
+            if button() {
+                SetCapture(self.hwnd);
+            }
+        }
+    }
+
+    fn book_drag(&mut self, x: i32, y: i32, left: bool) {
+        if self.grab.is_none() && self.band.is_none() {
+            return;
+        }
+        if !left {
+            (self.grab, self.band) = (None, None);
+            self.redraw();
+            return;
+        }
+        if matches!(self.press, Hit::Mark(_)) {
+            let to = self.mark_drop(x, y);
+            if let Some(g) = &mut self.grab {
+                g.moved |= (x - g.from.0).abs().max((y - g.from.1).abs()) >= self.font.lh / 3;
+                g.to = to.filter(|t| !g.paths.iter().any(|p| t.parent.starts_with(p)));
+            }
+            return self.redraw();
+        }
+        let Some(b) = self.areas().books else { return };
+        let (l, rh) = self.book_list(b);
+        let near = self.font.lh / 3;
+        let scrolled = self.book_scroll as i32 * rh;
+        if let Some(d) = &mut self.band {
+            d.to = (x, y - l.y + scrolled);
+            d.moved |= (d.to.0 - d.from.0).abs().max((d.to.1 - d.from.1).abs()) >= near;
+        }
+        if let Some(g) = &mut self.grab {
+            g.moved |= (x - g.from.0).abs().max((y - g.from.1).abs()) >= near;
+        }
+        if !self.grab.as_ref().map_or_else(|| self.band.as_ref().is_some_and(|d| d.moved), |g| g.moved) {
+            return;
+        }
+        if y > l.y + l.h {
+            self.book_scroll += 1;
+        } else if y < l.y {
+            self.book_scroll = self.book_scroll.saturating_sub(1);
+        }
+        self.clamp_books();
+        if let Some(d) = &self.band {
+            let (y0, y1) = (d.from.1.min(d.to.1), d.from.1.max(d.to.1));
+            let rows = books::rows(&self.store.bookmarks);
+            let hit = rows.into_iter().enumerate().filter(|(i, _)| *i as i32 * rh < y1 && (*i as i32 + 1) * rh > y0);
+            self.book_sel = hit.map(|(_, r)| r.path).collect();
+        }
+        let to = self.drop_at(x, y);
+        if let Some(g) = &mut self.grab {
+            g.to = to.filter(|t| !g.paths.iter().any(|p| t.parent.starts_with(p)));
+        }
+        self.redraw();
+    }
+
+    fn drop_at(&self, x: i32, y: i32) -> Option<Drop> {
+        let b = self.areas().books?;
+        if x < b.x {
+            return None;
+        }
+        let (l, rh) = self.book_list(b);
+        let rows = books::rows(&self.store.bookmarks);
+        if rows.is_empty() {
+            return None;
+        }
+        if y < l.y {
+            return Some(Drop { parent: vec![], at: 0, row: 0, side: -1 });
+        }
+        let Some(i) = self.book_row_at(b, y) else {
+            let shown = self.book_scroll + (l.h / rh) as usize;
+            return Some(Drop { parent: vec![], at: usize::MAX, row: rows.len().min(shown).max(1) - 1, side: 1 });
+        };
+        let part = (y - l.y).rem_euclid(rh) * 4 / rh;
+        let row = &rows[i];
+        let (&n, parent) = row.path.split_last()?;
+        let before = Some(Drop { parent: parent.to_vec(), at: n, row: i, side: -1 });
+        if row.item.children.is_some() {
+            if part == 0 {
+                return before;
+            }
+            if part < 3 {
+                return Some(Drop { parent: row.path.clone(), at: usize::MAX, row: i, side: 0 });
+            }
+            if row.item.open {
+                return Some(Drop { parent: row.path.clone(), at: 0, row: i, side: 1 });
+            }
+        } else if part < 2 {
+            return before;
+        }
+        let out = rows.get(i + 1).map_or(1, |r| r.path.len()).min(row.path.len());
+        let want = (x - b.x - self.font.cw - self.book_indent(1)).max(0) / (self.font.lh * 5 / 6) + 1;
+        let d = (want as usize).clamp(out, row.path.len());
+        Some(Drop { parent: row.path[..d - 1].to_vec(), at: row.path[d - 1] + 1, row: i, side: 1 })
+    }
+
+    fn want_icons(&mut self) {
+        if self.books || self.marks {
+            let urls = books::pages(&self.store.bookmarks).into_iter().map(|b| b.url.as_str());
+            self.icons.want(urls, self.hwnd, WM_ICON);
+        }
+    }
+
+    fn books_changed(&mut self) {
+        self.book_sel.clear();
+        if self.store.save_bookmarks().is_err() {
+            self.say(tr!("Could not save bookmarks", "ブックマークを保存できませんでした", "无法保存书签"));
+        }
+        self.clamp_books();
+        self.want_icons();
+        self.redraw();
+    }
+
+    fn clamp_books(&mut self) {
+        let Some(b) = self.areas().books else { return };
+        let (l, rh) = self.book_list(b);
+        let n = books::rows(&self.store.bookmarks).len();
+        self.book_scroll = self.book_scroll.min(n.saturating_sub((l.h / rh) as usize));
+    }
+
+    fn book_click(&mut self, i: usize, how: How) {
+        let Some((path, url)) = books::rows(&self.store.bookmarks).get(i).map(|r| (r.path.clone(), r.item.url.clone())) else { return };
+        let Some(b) = books::get(&mut self.store.bookmarks, &path) else { return };
+        if b.children.is_some() {
+            b.open = !b.open;
+            self.books_changed();
+        } else {
+            self.open(url, how);
+        }
+    }
+
+    fn book_menu(&mut self, x: i32, y: i32) {
+        let h = self.hit(x, y);
+        if let Hit::Pin(i) = h {
+            let items = vec![(MENU_UNPIN, tr!("Unpin", "ピン留めを外す", "取消固定")), (MENU_EXT, tr!("Open the extension list", "拡張機能の一覧を開く", "打开扩展程序列表"))];
+            MENU.set(Some(Menu { at: POINT { x, y }, items, path: vec![i], confirm: None, links: vec![] }));
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_MENU, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+        let bar = matches!(h, Hit::Mark(_) | Hit::MarkMore | Hit::MarkBar);
+        if bar {
+            self.book_sel.clear();
+        }
+        let row = match h {
+            Hit::Book(i) => books::rows(&self.store.bookmarks).get(i).map(|r| (r.path.clone(), r.item.clone())),
+            Hit::Mark(i) => self.store.bookmarks.get(i).map(|b| (vec![i], b.clone())),
+            Hit::BookPane | Hit::MarkMore | Hit::MarkBar => None,
+            _ => return,
+        };
+        let mut items = vec![];
+        let mut confirm = None;
+        let many = self.book_sel.len() > 1 && row.as_ref().is_some_and(|r| self.book_sel.contains(&r.0));
+        if !many {
+            self.book_sel.clear();
+            self.redraw();
+        }
+        if many {
+            let n = books::tops(&self.book_sel).len();
+            confirm = Some(trf!("Delete the {n} selected items? Folders are deleted with their contents.\nThis cannot be undone.", "選んだ {n} 件を削除しますか？フォルダーは中身も消えます。\n元に戻せません。", "要删除所选的 {n} 项吗？文件夹中的内容也会一并删除。\n此操作无法撤销。"));
+            items.extend([(MENU_GATHER, tr!("Move into a new folder", "新しいフォルダーにまとめる", "放入新文件夹")), (MENU_DELETE, tr!("Delete selected", "選んだものを削除", "删除所选项")), (0, "")]);
+        } else if let Some((_, b)) = &row {
+            if let Some(c) = &b.children {
+                let n = books::pages(c).len();
+                if !c.is_empty() {
+                    confirm = Some(trf!("Delete the folder “{}” and the {n} bookmarks inside it?\nThis cannot be undone.", "フォルダー「{}」と、中のブックマーク {n} 件を削除しますか？\n元に戻せません。", "要删除文件夹“{}”及其中的 {n} 个书签吗？\n此操作无法撤销。", b.name()));
+                }
+            } else {
+                items.extend([(MENU_TAB, tr!("Open in new tab", "新しいタブで開く", "在新标签页中打开")), (MENU_SPLIT, tr!("Open in split on the right", "右に分割して開く", "在右侧分屏打开")), (0, "")]);
+            }
+            items.extend([(MENU_RENAME, tr!("Rename", "名前を変える", "重命名")), (MENU_DELETE, tr!("Delete", "削除", "删除")), (0, "")]);
+        }
+        items.push((MENU_FOLDER, tr!("New folder", "新しいフォルダー", "新建文件夹")));
+        if bar {
+            items.extend([(0, ""), (MENU_PANE, tr!("Organize in the side list", "右の一覧で整理する", "在右侧列表中整理")), (MENU_HIDE, tr!("Hide toolbar", "ツールバーを隠す", "隐藏工具栏"))]);
+        }
+        MENU.set(Some(Menu { at: POINT { x, y }, items, path: row.map(|r| r.0).unwrap_or_default(), confirm, links: vec![] }));
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_MENU, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn book_cmd(&mut self, cmd: u32, path: Vec<usize>) {
+        let list = &mut self.store.bookmarks;
+        match cmd {
+            MENU_PANE => {
+                if !self.books {
+                    self.act(Action::BookmarkTree);
+                }
+            }
+            MENU_HIDE => self.act(Action::BookmarkBar),
+            MENU_EXT => self.act(Action::Extensions),
+            MENU_UNPIN => {
+                if let Some((id, _)) = path.first().and_then(|i| self.pins.get(*i)) {
+                    let id = id.clone();
+                    self.toggle_pin(&id);
+                }
+            }
+            MENU_TAB | MENU_SPLIT => {
+                if let Some(u) = books::get(list, &path).map(|b| b.url.clone()) {
+                    self.open(u, if cmd == MENU_TAB { How::Tab } else { How::Split });
+                }
+            }
+            MENU_RENAME => {
+                if let Some(t) = books::get(list, &path).map(|b| b.name().to_string()) {
+                    self.renaming = path;
+                    self.show_palette(Mode::Rename, &t);
+                }
+            }
+            MENU_DELETE => {
+                let all = if self.book_sel.contains(&path) { books::tops(&self.book_sel) } else { vec![path] };
+                for p in all.iter().rev() {
+                    books::remove(list, p);
+                }
+                self.books_changed();
+            }
+            MENU_GATHER => {
+                let all = books::tops(&self.book_sel);
+                let Some((at, parent)) = all.first().and_then(|p| p.split_last()) else { return };
+                let Some(new) = books::relocate(list, &all, parent, *at) else { return };
+                let inner: Vec<Bookmark> = new.iter().rev().filter_map(|p| books::remove(list, p)).collect();
+                let f = Bookmark { open: true, ..Bookmark::folder(tr!("New folder", "新しいフォルダー", "新建文件夹"), inner.into_iter().rev().collect()) };
+                let made = books::insert(list, parent, *at, f);
+                self.books_changed();
+                if let Some(p) = made {
+                    self.book_cmd(MENU_RENAME, p);
+                }
+            }
+            MENU_FOLDER => {
+                let new = Bookmark { open: true, ..Bookmark::folder(tr!("New folder", "新しいフォルダー", "新建文件夹"), vec![]) };
+                let made = match books::get(list, &path) {
+                    Some(b) if b.children.is_some() => {
+                        b.open = true;
+                        books::insert(list, &path, usize::MAX, new)
+                    }
+                    Some(_) => books::insert(list, &path[..path.len() - 1], path[path.len() - 1] + 1, new),
+                    None => books::insert(list, &[], usize::MAX, new),
+                };
+                self.books_changed();
+                if let Some(p) = made {
+                    self.book_cmd(MENU_RENAME, p);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_side(&self, p: &Painter, s: Rc4) {
+        let (cw, lh) = (p.f.cw, p.f.lh);
+        for (i, t) in self.tabs.iter().enumerate().skip(self.scroll).take(self.side_rows()) {
+            let r = Rc4 { x: s.x + cw, y: s.y + self.side_pad() + (i - self.scroll) as i32 * lh, w: s.w - 2 * cw, h: lh };
+            let shown = self.layout.contains(t.id);
+            if t.id == self.focus {
+                p.pill(r, p.c.sel);
+            }
+            let state = if t.audio {
+                tr!("Playing", "再生中", "播放中")
+            } else if t.loading || matches!(t.page, Page::Creating) {
+                tr!("Loading", "読込中", "加载中")
+            } else {
+                ""
+            };
+            let r = Rc4 { x: r.x + cw, w: r.w - 2 * cw, ..r };
+            let used = p.text_right(r, state, if t.audio { p.c.accent } else { p.c.dim });
+            let gap = if used > 0 { used + cw } else { 0 };
+            let awake = shown || (t.live().is_some() && !t.suspended);
+            p.text(Rc4 { w: r.w - gap, ..r }, t.name(), if awake { p.c.text } else { p.c.dim });
+        }
+    }
+
+    fn warn_buttons(&self, r: Rc4) -> [(bool, Rc4); 2] {
+        let (cw, lh) = (self.font.cw, self.font.lh);
+        let w = (32 * cw).min((r.w - 7 * cw) / 2).max(0);
+        let at = |i: i32| Rc4 { x: r.x + 3 * cw + i * (w + cw), y: r.y + lh * 17 / 2, w, h: lh * 5 / 3 };
+        [(false, at(0)), (true, at(1))]
+    }
+
+    fn draw_warn(&self, p: &Painter, r: Rc4, t: &Tab) {
+        let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
+        let line = |i: i32| Rc4 { x: r.x + 3 * cw, y: r.y + lh * (2 * i + 3) / 2, w: r.w - 6 * cw, h: lh };
+        let at = t.warn.as_deref().map(search::host).unwrap_or_default();
+        p.text(line(0), tr!("This site is not encrypted", "このサイトは暗号化されていません", "此网站未加密"), c.accent);
+        p.text(line(1), at, c.text);
+        p.text(line(3), tr!("Others on the network may be able to read or change what you see and what you type.", "通信の途中で、見た内容や入力した内容を読まれたり、書き換えられたりするおそれがあります。", "他人可能会在传输途中读取或篡改您看到和输入的内容。"), c.text);
+        p.text(line(4), tr!("Do not enter passwords, card numbers or other private information.", "パスワードやカード番号などは入力しないでください。", "请不要输入密码、银行卡号等信息。"), c.text);
+        for (go, b) in self.warn_buttons(r) {
+            let hot = self.hot == Hit::Warn(t.id, go);
+            p.pill(b, if go { if hot { c.sel } else { c.panel } } else { mix(c.accent, c.text, if hot { 0.15 } else { 0.0 }) });
+            let s = if go { tr!("Open anyway (Ctrl+Enter)", "それでも開く（Ctrl+Enter）", "仍要打开（Ctrl+Enter）") } else { tr!("Go back (Enter)", "戻る（Enter）", "返回（Enter）") };
+            p.text_center(b, s, if go { c.text } else { [0xFF; 3] });
+        }
+    }
+
+    fn go_fresh(&mut self, id: TabId, url: String) {
+        let src = self.tab(id).and_then(|t| t.live()).map(|l| web::take(|p| unsafe { l.1.Source(p) }));
+        if src.is_some_and(|u| u.is_empty() || u == "about:blank") {
+            self.discard(id);
+        }
+        self.go(id, url);
+        self.arrange();
+    }
+
+    fn answer(&mut self, id: TabId, go: bool) {
+        let Some(t) = self.tab_mut(id) else { return };
+        let Some(url) = t.warn.take() else { return };
+        if go {
+            secure::allow(&url);
+            self.go_fresh(id, url);
+        } else {
+            let old = t.live().map(|l| web::take(|p| unsafe { l.1.Source(p) })).filter(|u| !u.is_empty() && u != "about:blank");
+            match old {
+                Some(u) => t.url = u,
+                None => {
+                    t.url.clear();
+                    t.title.clear();
+                    t.icon = None;
+                    self.discard(id);
+                }
+            }
+        }
+        self.save = true;
+        self.arrange();
+        self.focus_page();
+    }
+
+    fn warn(&mut self, w: Wid, url: String) {
+        let Some(t) = self.cur(w) else { return };
+        t.loading = false;
+        t.probing = None;
+        t.url = url.clone();
+        t.warn = Some(url);
+        self.set_hot(Hit::None);
+        self.save = true;
+        self.arrange();
+        if w.0 == self.focus {
+            self.focus_page();
+        }
+    }
+
+    fn draw_empty(&self, p: &Painter, r: Rc4, t: &Tab) {
+        let (cw, lh) = (p.f.cw, p.f.lh);
+        let line = |i: i32| Rc4 { x: r.x + 3 * cw, y: r.y + lh * (i + 1), w: r.w - 6 * cw, h: lh };
+        if let Some(e) = &t.error {
+            p.text(line(0), e, p.c.accent);
+            p.text(line(1), &t.url, p.c.dim);
+            if e == web::missing() {
+                p.text(line(3), tr!("1. Click here or press Enter to download it from Microsoft", "1. ここをクリックするか Enter を押すと、Microsoft からダウンロードします", "1. 点击这里或按 Enter，从 Microsoft 下载"), p.c.accent);
+                p.text(line(4), tr!("2. Open the downloaded MicrosoftEdgeWebview2Setup.exe to install it", "2. ダウンロードした MicrosoftEdgeWebview2Setup.exe を開いて入れます", "2. 打开下载的 MicrosoftEdgeWebview2Setup.exe 进行安装"), p.c.text);
+                p.text(line(5), &trf!("3. When it is done, press {} on this screen", "3. 終わったら、この画面で {} を押します", "3. 完成后，在此画面按 {}", self.keys.name(Action::Reload)), p.c.text);
+                return;
+            }
+            p.text(line(3), &trf!("{}  Reload", "{}  再読み込みする", "{}  重新加载", self.keys.name(Action::Reload)), p.c.text);
+            return;
+        }
+        if !t.is_start() {
+            p.text(line(0), tr!("Loading", "読み込んでいます", "正在加载"), p.c.dim);
+            return;
+        }
+        if self.addr.open && t.id == self.focus && let Some((s, _)) = &self.notice {
+            p.text(line(0), s, p.c.accent);
+        }
+        use Action::*;
+        let list = [TabNew, Palette, Links, SplitRight, BookmarkBar, History];
+        let w = (46 * cw).min(r.w - 2 * cw);
+        let top = r.y + r.h / 5;
+        let r = Rc4 { x: r.x + (r.w - w) / 2, y: top, w, h: r.y + r.h - top };
+        let line = |i: i32| Rc4 { x: r.x, y: r.y + lh * (i + 1), w: r.w, h: lh };
+        let mut i = 0;
+        for a in list {
+            let k = self.keys.name(a);
+            if k.is_empty() || lh * (i + 2) > r.h {
+                continue;
+            }
+            let used = p.text_right(line(i), k, p.c.dim);
+            p.text(Rc4 { w: w - used - cw, ..line(i) }, a.label(), p.c.text);
+            i += 1;
+        }
+    }
+
+    fn set_window_full(&mut self, on: bool) {
+        unsafe {
+            if on && self.fullscreen.is_none() {
+                let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetWindowPlacement(self.hwnd, &mut wp);
+                let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+                self.fullscreen = Some(wp);
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize);
+                let m = mi.rcMonitor;
+                let _ = SetWindowPos(self.hwnd, None, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOZORDER | SWP_FRAMECHANGED);
+            } else if !on && let Some(wp) = self.fullscreen.take() {
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize);
+                let _ = SetWindowPlacement(self.hwnd, &wp);
+                let _ = SetWindowPos(self.hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            }
+        }
+    }
+
+    fn set_page_full(&mut self, id: Option<TabId>) {
+        if self.page_full == id {
+            return;
+        }
+        self.page_full = id;
+        self.set_window_full(id.is_some());
+        post(Ev::Resized);
+    }
+
+    fn zoom_text(&self) -> String {
+        format!("{:.0}%", self.focused().zoom * 100.0)
+    }
+
+    fn show_menu(&mut self) {
+        use Action::*;
+        use menu::{Item, Kind, Pick};
+        if menu::just_closed() {
+            return self.focus_page();
+        }
+        let act = |icon, a: Action| Item::new(icon, a.label(), self.keys.name(a), Kind::Do(Pick::Act(a)));
+        let named = |icon, label: &str, a: Action| Item::new(icon, label, self.keys.name(a), Kind::Do(Pick::Act(a)));
+        let sub = |icon, g: usize| {
+            let (name, _, list) = &crate::keys::GROUPS[g];
+            Item::new(icon, lang::pick(*name), "", Kind::Sub(list.iter().map(|a| act("", *a)).collect()))
+        };
+        let items = vec![
+            named("\u{E710}", tr!("New tab", "新しいタブ", "新标签页"), TabNew),
+            named("\u{E7A7}", tr!("Reopen closed tab", "閉じたタブを開き直す", "重新打开关闭的标签页"), TabReopen),
+            Item::line(),
+            Item::new("\u{E71E}", tr!("Zoom", "ズーム", "缩放"), "", Kind::Zoom(self.zoom_text())),
+            Item::line(),
+            sub("\u{E734}", 3),
+            named("\u{E81C}", tr!("History", "履歴", "浏览记录"), History),
+            named("\u{E896}", tr!("Downloads", "ダウンロード", "下载"), Downloads),
+            sub("\u{EA86}", 6),
+            sub("\u{E77B}", 5),
+            Item::line(),
+            sub("\u{E7C4}", 1),
+            sub("\u{E7C3}", 2),
+            sub("\u{E8A0}", 4),
+            Item::new("\u{E749}", tr!("Print", "印刷", "打印"), "Ctrl+P", Kind::Do(Pick::Print)),
+            Item::line(),
+            named("\u{E713}", tr!("Settings", "設定", "设置"), Settings),
+            Item::line(),
+            Item::new("", tr!("Close Kanso", "Kanso を閉じる", "关闭 Kanso"), "", Kind::Do(Pick::Quit)),
+        ];
+        let strip = self.areas().strip;
+        let b = self.bar_rects(strip).menu;
+        let mut at = POINT { x: b.x + b.w, y: strip.y + strip.h };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut at);
+        }
+        let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+        menu::open(self.hwnd, at, items, self.colors, font);
+    }
+
+    fn show_palette(&mut self, mode: Mode, text: &str) {
+        let area = self.client();
+        let mut o = POINT::default();
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut o);
+        }
+        QUEUE.with_borrow_mut(|q| q.retain(|(at, e)| *at != At::Win(self.hwnd) || !matches!(e, Ev::PaletteBlur)));
+        self.pal.show(mode, text, area, (o.x, o.y), &self.pal_font);
+        self.palette_input();
+        self.pal.reveal();
+    }
+
+    fn page_scheme(&self) -> Option<bool> {
+        if self.dark { self.cfg.general.dark.then_some(true) } else { Some(false) }
+    }
+
+    fn apply_theme(&mut self, name: &str) {
+        let before = self.page_scheme();
+        (self.colors, self.dark) = theme::colors(name, &self.cfg.theme);
+        color_frame(self.hwnd, self.colors, self.dark);
+        self.pal.set_colors(self.colors);
+        self.addr.set_colors(self.colors);
+        let now = self.page_scheme();
+        if now != before
+            && let Some((_, wv)) = self.tabs.iter().find_map(|t| t.live())
+        {
+            web::set_scheme(wv, now);
+        }
+        self.redraw();
+    }
+
+    fn apply_font(&mut self, name: &str) {
+        let t = crate::store::Theme { font: name.into(), ..self.cfg.theme.clone() };
+        let d = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let _old = std::mem::replace(&mut self.pal_font, list_font(&t, d));
+        self.font = Font::new(&t, d);
+        self.pal.set_font(&self.pal_font);
+        self.arrange();
+        self.redraw();
+    }
+
+    fn hide_palette(&mut self) {
+        if std::mem::take(&mut self.trying) {
+            let name = self.theme.clone();
+            self.apply_theme(&name);
+        }
+        if std::mem::take(&mut self.trying_font) {
+            let name = self.cfg.theme.font.clone();
+            self.apply_font(&name);
+        }
+        if self.pal.open {
+            self.pal.open = false;
+            unsafe {
+                let fg = GetForegroundWindow();
+                if let Some(s) = settings::window(self.hwnd) {
+                    if fg == self.pal.hwnd || fg == self.hwnd {
+                        let _ = SetForegroundWindow(s);
+                        let _ = SetFocus(Some(s));
+                    }
+                } else if fg == self.pal.hwnd || fg == self.hwnd {
+                    let _ = SetForegroundWindow(self.hwnd);
+                    let _ = SetFocus(Some(self.hwnd));
+                }
+            }
+            self.pal.hide();
+            self.focus_page();
+        }
+    }
+
+    fn refresh_downloads(&mut self) {
+        if self.pal.mode == Mode::Downloads {
+            self.refresh_palette();
+        }
+    }
+
+    fn refresh_palette(&mut self) {
+        if !self.pal.open {
+            return;
+        }
+        let mut order: Vec<&Tab> = self.tabs.iter().filter(|t| !t.is_start()).collect();
+        order.sort_by_key(|t| std::cmp::Reverse(t.seen));
+        let tabs = order
+            .into_iter()
+            .map(|t| TabInfo { id: t.id, title: t.name().into(), url: t.url.clone(), current: t.id == self.focus })
+            .collect();
+        let profiles = if self.pal.mode == Mode::Profiles { self.store.all_profiles() } else { vec![] };
+        let s = Source { tabs, store: &self.store, keys: &self.keys, search: &self.cfg.general.search, own_search: &self.cfg.general.own_search, profiles, logins: &self.logins, themes: theme::names(&self.cfg.theme), theme: &self.theme, fonts: &self.fonts, font: &self.cfg.theme.font, startup: self.store.startup(self.cfg.general.restore), added: &self.added, found: &self.found, downloads: &self.downloads.list, profile: &self.profile.id };
+        self.pal.refresh(&s);
+    }
+
+    fn palette_input(&mut self) {
+        if !self.pal.open {
+            return;
+        }
+        if self.pal.read_input() {
+            self.pal.links = None;
+            let t = self.focused();
+            let w = t.wid();
+            match t.live() {
+                Some((_, wv)) => web::run_script(wv, web::LINKS_SCRIPT, move |j| post(Ev::Links(w, j))),
+                None => self.pal.links = Some(vec![]),
+            }
+        }
+        self.refresh_palette();
+    }
+
+    fn choose(&mut self, mods: u8) {
+        let Some(Item { what, .. }) = self.pal.items.get(self.pal.sel).cloned() else { return };
+        let how = how(mods);
+        match what {
+            What::Pin(id) => return self.toggle_pin(&id),
+            _ => {}
+        }
+        self.hide_palette();
+        match what {
+            What::Pin(_) => {}
+            What::Tab(id) => {
+                if how == How::Split && !self.layout.contains(id) {
+                    self.split(Axis::Row);
+                }
+                self.show_tab(id);
+                self.focus_page();
+            }
+            What::Act(a) => self.act(a),
+            What::Url(u) | What::Book(u) | What::Hist(u) => self.open(u, how),
+            What::Link(i, u) => {
+                if how != How::Here && (u.starts_with("http://") || u.starts_with("https://")) {
+                    self.open(u, how);
+                } else if let Some((_, wv)) = self.focused().live() {
+                    web::run_script(wv, &web::click_script(i), |_| {});
+                }
+            }
+            What::Profile(id) => {
+                if id != self.profile.id {
+                    self.open_profile(&id);
+                }
+            }
+            What::NewProfile(n) => match self.store.add_profile(&n) {
+                Ok(p) => self.open_profile(&p.id),
+                Err(_) => self.say(tr!("Could not create the profile", "プロファイルを作れませんでした", "无法创建用户配置")),
+            },
+            What::Login(u) => self.fill_login(&u),
+            What::Engine(name, url) => {
+                let own = url == self.cfg.general.own_search;
+                let ok = self.store.set_search(Some(url.as_str()).filter(|_| !own));
+                self.cfg.general.search = url;
+                self.say(&if ok { trf!("Search engine set to {name}", "検索エンジンを「{name}」にしました", "搜索引擎已设为“{name}”") } else { tr!("Could not save the setting", "設定を保存できませんでした", "无法保存设置").into() });
+            }
+            What::Startup(v) => {
+                let ok = self.store.set_startup(v);
+                self.say(if ok { tr!("This takes effect the next time you open a window", "次にウィンドウを開いたときから、この設定で開きます", "下次打开窗口时生效") } else { tr!("Could not save the setting", "設定を保存できませんでした", "无法保存设置") });
+            }
+            What::Theme(n) => {
+                self.trying = false;
+                self.theme = n.clone();
+                self.apply_theme(&n);
+                if !theme::save(&self.store.dir, &n) {
+                    self.say(tr!("Could not save the theme", "テーマを保存できませんでした", "无法保存主题"));
+                }
+            }
+            What::Font(n) => {
+                self.trying_font = false;
+                self.apply_font(&n);
+                if !self.store.set_font(&n) {
+                    self.say(tr!("Could not save the font", "フォントを保存できませんでした", "无法保存字体"));
+                }
+                self.font_name = n.clone();
+                self.cfg.theme.font = n;
+            }
+            What::Ext(id, Some(page)) => self.open(format!("chrome-extension://{id}/{page}"), How::Tab),
+            What::Ext(_, None) => self.say(tr!("This extension has no page to open. It works automatically inside web pages", "この拡張機能に開く画面はありません。ページの中で自動的に働きます", "此扩展程序没有可打开的页面，会在网页中自动工作")),
+            What::AddExt(id) => {
+                if let Some(f) = self.found.iter().find(|f| f.id == id).cloned() {
+                    self.add_ext(&f.dir, &f.id);
+                }
+            }
+            What::Rename(t) => {
+                let path = std::mem::take(&mut self.renaming);
+                if let Some(b) = books::get(&mut self.store.bookmarks, &path) {
+                    b.title = t;
+                    self.books_changed();
+                }
+            }
+            What::WebStore => self.open(webstore::HOME.into(), How::Tab),
+            What::PickExt => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_PICK, WPARAM(1), LPARAM(0));
+            },
+            What::ClearLogins => {
+                let ok = vault::clear(&self.store.dir);
+                if ok {
+                    self.sites.clear();
+                }
+                self.say(if ok { tr!("Imported passwords deleted", "取り込んだパスワードを消しました", "已删除导入的密码") } else { tr!("Could not delete", "消せませんでした", "无法删除") });
+            }
+            What::GotDir => shell_open("shell:Downloads"),
+            What::Got(p) => {
+                if !std::path::Path::new(&p).exists() {
+                    self.say(tr!("File not found. It may have been deleted or moved", "ファイルが見つかりません。消したか、移したようです", "找不到文件，可能已被删除或移动"));
+                } else if self.downloads.list.iter().any(|g| g.path == p && !g.done()) {
+                    self.say(tr!("Still downloading", "まだ受信が終わっていません", "尚未下载完成"));
+                } else if how == How::Tab {
+                    show_in_folder(&p);
+                } else {
+                    shell_open(&p);
+                }
+            }
+            What::ClearHistory => {
+                self.store.clear_history();
+                self.say(tr!("Browsing history cleared", "閲覧履歴の一覧を消しました", "已清除浏览记录"));
+            }
+            What::Cancel => {}
+        }
+    }
+
+    fn ext_root(&self) -> PathBuf {
+        let p = if self.profile.id.is_empty() { "main" } else { &self.profile.id };
+        data_dir("LOCALAPPDATA").join("Extensions").join(p)
+    }
+
+    fn add_ext(&mut self, src: &std::path::Path, key: &str) {
+        let Some(name) = ext::read_name(src) else {
+            self.say(tr!("This is not an extension folder (no manifest.json)", "拡張機能のフォルダーではありません（manifest.json がありません）", "这不是扩展程序文件夹（没有 manifest.json）"));
+            return;
+        };
+        match ext::copy_in(src, &self.ext_root(), key) {
+            Ok(dir) => {
+                self.say(&trf!("Adding “{name}”", "「{name}」を追加しています", "正在添加“{name}”"));
+                self.jobs.push_back(Job::Add(dir, name));
+                self.run_jobs();
+            }
+            Err(_) => self.say(tr!("Could not copy the extension", "拡張機能を写せませんでした", "无法复制扩展程序")),
+        }
+    }
+
+    fn run_jobs(&mut self) {
+        if self.job_busy {
+            return;
+        }
+        if self.jobs.is_empty() {
+            if let Page::Live { ctl, .. } = std::mem::take(&mut self.helper) {
+                unsafe {
+                    let _ = ctl.Close();
+                }
+            }
+            return;
+        }
+        let helper = match &self.helper {
+            Page::Live { wv, .. } => Some(wv),
+            _ => None,
+        };
+        let Some(wv) = self.tabs.iter().find_map(|t| t.live()).map(|l| l.1).or(helper).cloned() else {
+            match self.env_state {
+                Env::None => self.start_env(),
+                Env::Ready if matches!(self.helper, Page::None) => {
+                    self.helper = Page::Creating;
+                    self.create(HELPER);
+                }
+                _ => {}
+            }
+            return;
+        };
+        let Some(job) = self.jobs.pop_front() else { return };
+        self.job_busy = true;
+        match job {
+            Job::Add(dir, name) => {
+                let (d, n) = (dir.clone(), name.clone());
+                if let Err(e) = web::add_extension(&wv, &dir, move |r| post(Ev::ExtAdded(d, n, r))) {
+                    post(Ev::ExtAdded(dir, name, Err(e.message())));
+                }
+            }
+            Job::Remove(id) => {
+                let i = id.clone();
+                if web::remove_extension(&wv, id.clone(), move |ok| post(Ev::ExtRemoved(i, ok))).is_err() {
+                    post(Ev::ExtRemoved(id, false));
+                }
+            }
+        }
+    }
+
+    fn drop_jobs(&mut self, e: &str) {
+        self.helper = Page::None;
+        for j in std::mem::take(&mut self.jobs) {
+            if let Job::Add(dir, _) = j {
+                ext::delete_copy(&dir, &self.ext_root());
+            }
+        }
+        self.say(&trf!("Could not change the extension: {}", "拡張機能を変更できません: {}", "无法更改扩展程序：{}", e.trim()));
+    }
+
+    fn toggle_pin(&mut self, id: &str) {
+        if let Some(a) = self.added.iter_mut().find(|a| a.id == id) {
+            a.pin = !a.pin;
+            self.save_exts();
+            self.redraw();
+        }
+    }
+
+    fn refresh_pins(&mut self) {
+        let pinned = self.added.iter().filter(|a| a.pin);
+        self.pins = pinned.map(|a| (a.id.clone(), ext::icon(&a.dir).and_then(|b| Icon::from_bytes(&b)))).collect();
+    }
+
+    fn save_exts(&mut self) {
+        self.refresh_pins();
+        let ok = serde_json::to_vec_pretty(&self.added).is_ok_and(|b| write_safely(&self.store.dir.join("extensions.json"), &b).is_ok());
+        if !ok {
+            self.say(tr!("Could not save the extension list", "拡張機能の一覧を保存できませんでした", "无法保存扩展程序列表"));
+        }
+        self.refresh_palette();
+    }
+
+    fn check_ad_block(&mut self) {
+        const RENEW: u64 = 14 * 24 * 3600;
+        let ours = self.added.iter().any(|a| a.id == webstore::AD_BLOCK);
+        let other = self.added.iter().any(|a| {
+            let n = a.name.to_lowercase();
+            a.id != webstore::AD_BLOCK && ["ublock", "adblock", "adguard"].iter().any(|w| n.contains(w))
+        });
+        match self.store.ad_block() {
+            None if other => {}
+            None => self.fetch_ad_block(),
+            Some(Some(t)) if ours && now().saturating_sub(t) > RENEW => self.fetch_ad_block(),
+            _ => {}
+        }
+    }
+
+    fn has_ad_block(&self) -> bool {
+        self.added.iter().any(|a| webstore::is_ad_block(&a.id))
+    }
+
+    fn fetch_ad_block(&mut self) {
+        if !self.fetching {
+            self.fetching = true;
+            webstore::fetch(webstore::AD_BLOCK.into(), self.ext_root(), format!("{}{}", webstore::AD_BLOCK, now()), self.hwnd, WM_AD_BLOCK);
+        }
+    }
+
+    fn toggle_ad_block(&mut self) {
+        if self.has_ad_block() {
+            let list = self.added.iter().filter(|a| webstore::is_ad_block(&a.id));
+            self.jobs.extend(list.map(|a| Job::Remove(a.id.clone())));
+            self.run_jobs();
+        } else if self.fetching {
+            self.say(tr!("Still downloading. Please wait a moment", "取り寄せている途中です。少し待ってください", "正在获取，请稍候"));
+        } else {
+            self.say(tr!("Downloading the ad blocker", "広告ブロックを取り寄せています", "正在获取广告拦截程序"));
+            self.fetch_ad_block();
+        }
+    }
+
+    fn setting_pages(&self) -> Vec<Vec<settings::Row>> {
+        use settings::{Control::*, Id, next, row};
+        let (g, m, t) = (&self.cfg.general, &self.cfg.memory, &self.cfg.theme);
+        let step = |list: &[u64], v: u64, unit: &str| {
+            let shown = if v == 0 { tr!("Never", "しない", "从不").into() } else { format!("{v} {unit}") };
+            Step(shown, next(list, v, -1).is_some(), next(list, v, 1).is_some())
+        };
+        let themes = theme::names(t);
+        let mut theme = row(
+            Id::Theme, tr!("Theme", "テーマ", "主题"), "",
+            Choice(themes.iter().map(|n| theme::label(n).to_string()).collect(), themes.iter().position(|n| *n == self.theme).unwrap_or(0)),
+        );
+        theme.swatch = themes.iter().map(|n| theme::colors(n, t).0).map(|c| (c.bg, c.accent)).collect();
+        let mut look = vec![
+            row(Id::Language, tr!("Language", "言語（Language）", "语言（Language）"), "", Choice(lang::CHOICES.iter().map(|c| c.1.into()).collect(), lang::now())),
+            theme,
+            row(Id::NewTheme, tr!("Add a theme", "テーマを追加する", "添加主题"), tr!("Choose your own colors", "背景・文字・差し色を自分で決める", "自选背景、文字和强调色"), Button(tr!("Add…", "追加…", "添加…").into())),
+            row(Id::Font, tr!("Font", "フォント", "字体"), tr!("Typeface of the Kanso window", "文字の形", "Kanso 界面所用的字体"), Button(format!("{}  ▾", t.font))),
+            row(
+                Id::FontSize, tr!("Text size", "文字の大きさ", "文字大小"), tr!("Text in this window changes when you reopen it", "この画面の文字は、開き直すと変わります", "此窗口中的文字在重新打开后改变"),
+                Step(format!("{}", t.font_size), t.font_size > FONT_SIZES.0, t.font_size < FONT_SIZES.1),
+            ),
+            row(Id::Size, tr!("Interface size", "画面の大きさ", "界面大小"), tr!("Buttons, tabs, menus and this window", "ボタン・タブ・メニュー・この設定画面", "按钮、标签页、菜单和此设置窗口"), Choice([tr!("Large", "大", "大"), tr!("Medium", "中", "中"), tr!("Small", "小", "小")].map(String::from).to_vec(), t.size())),
+            row(Id::Address, tr!("Address bar position", "アドレスバーの場所", "地址栏位置"), "", Choice(vec![tr!("Beside the tabs", "タブの右横", "标签页右侧").into(), tr!("Below the tabs", "タブの下の段", "标签页下方").into()], self.two_rows as usize)),
+            row(Id::Marks, tr!("Bookmarks toolbar", "ブックマークツールバー", "书签工具栏"), tr!("Show below the address bar", "アドレスバーの下に並べる", "显示在地址栏下方"), Switch(self.marks)),
+            row(Id::SideList, tr!("Vertical tab list", "縦のタブ一覧", "垂直标签页列表"), tr!("Show on the left", "左側に出す", "显示在左侧"), Switch(self.sidebar)),
+            row(Id::Dark, tr!("Ask sites to use dark colors", "サイトも暗い配色にする", "让网站也使用深色"), tr!("When off, follows the Windows setting", "オフなら、Windows の設定に合わせる", "关闭时跟随 Windows 设置"), Switch(g.dark)),
+        ];
+        if theme::is_own(&self.theme) {
+            look.insert(3, row(Id::EditTheme, &trf!("Change or delete “{}”", "「{}」を変える・消す", "更改或删除“{}”", self.theme), "", Button(tr!("Change…", "変える…", "更改…").into())));
+        }
+        let engines = search::engines(&g.own_search);
+        let startup = self.store.startup(g.restore);
+        let all = crate::store::Startup::ALL;
+        let start = vec![
+            row(
+                Id::Browser, tr!("Default browser", "既定のブラウザ", "默认浏览器"),
+                if browser::is_default() { tr!("Links from other apps open in Kanso", "ほかのアプリのリンクは Kanso で開きます", "其他应用中的链接会用 Kanso 打开") } else { tr!("Choose Kanso in the Windows settings that open", "開く Windows の設定で Kanso を選ぶ", "在打开的 Windows 设置中选择 Kanso") },
+                Button(tr!("Choose…", "設定する…", "设置…").into()),
+            ),
+            row(
+                Id::Search, tr!("Search engine", "検索エンジン", "搜索引擎"), "",
+                Choice(engines.iter().map(|e| e.0.into()).collect(), engines.iter().position(|e| e.1 == g.search).unwrap_or(0)),
+            ),
+            row(
+                Id::Startup, tr!("Open at startup", "起動したときに開くもの", "启动时打开"), tr!("Applies to this profile only", "このプロファイルだけの設定", "仅适用于此用户配置"),
+                Choice(
+                    [tr!("Start page", "スタートだけ", "仅起始页"), tr!("Last tabs and start page", "前のタブとスタート", "上次的标签页和起始页"), tr!("Last tabs", "前のタブだけ", "仅上次的标签页")].map(String::from).to_vec(),
+                    all.iter().position(|s| s.0 == startup).unwrap_or(0),
+                ),
+            ),
+            row(Id::AskProfile, tr!("Choose a profile at every startup", "起動するたびにプロファイルを選ぶ", "每次启动时选择用户配置"), tr!("When off, the last one opens right away", "オフなら、最後に使ったものをすぐ開く", "关闭时直接打开上次使用的配置"), Switch(self.store.ask_profile())),
+        ];
+        let mut safe = vec![
+            row(Id::WarnHttp, tr!("Warn before opening unencrypted sites", "暗号化されていないサイトの前で警告する", "打开未加密的网站前发出警告"), tr!("Sites that start with http", "http で始まるサイト", "以 http 开头的网站"), Switch(g.warn_http)),
+            row(Id::SavePasswords, tr!("Offer to save passwords", "パスワードの保存を尋ねる", "询问是否保存密码"), tr!("Asked when you sign in to a site", "ログインしたときに出る確認", "登录网站时询问"), Switch(g.save_passwords)),
+            row(Id::Import, tr!("Import passwords and bookmarks", "パスワード・ブックマークを取り込む", "导入密码和书签"), tr!("Choose a file exported from Chrome or another browser", "Chrome などで書き出したファイルを選ぶ", "选择从 Chrome 等浏览器导出的文件"), Button(tr!("Choose file…", "ファイルを選ぶ…", "选择文件…").into())),
+        ];
+        if !self.sites.is_empty() {
+            safe.push(row(Id::ClearLogins, tr!("Delete imported passwords", "取り込んだパスワードを消す", "删除导入的密码"), "", Button(tr!("Delete all…", "すべて消す…", "全部删除…").into())));
+        }
+        safe.push(row(Id::ClearHistory, tr!("Clear browsing history", "閲覧履歴を消す", "清除浏览记录"), &trf!("{} entries now", "いま {} 件", "现有 {} 条", self.store.history.len()), Button(tr!("Delete all…", "すべて消す…", "全部删除…").into())));
+        let ad = self.has_ad_block();
+        let others = self.added.iter().filter(|a| !webstore::is_ad_block(&a.id)).count();
+        let ext = vec![
+            row(Id::AdBlock, tr!("Ad blocker", "広告ブロック", "广告拦截"), if self.fetching { tr!("Downloading…", "取り寄せています…", "正在获取…") } else { tr!("Use uBlock Origin Lite", "uBlock Origin Lite を使う", "使用 uBlock Origin Lite") }, Switch(ad)),
+            row(Id::Extensions, tr!("Open or add extensions", "拡張機能を開く・追加する", "打开或添加扩展程序"), &trf!("{others} installed besides the ad blocker", "広告ブロックのほかに {others} 個入っています", "除广告拦截外已安装 {others} 个"), Button(tr!("Open list", "一覧を開く", "打开列表").into())),
+        ];
+        let used = self.ram.map_or(String::new(), |r| trf!("Using {} MB now", "いまの使用量 {} MB", "当前使用 {} MB", r / 1_048_576));
+        let mut memory = vec![
+            row(Id::Target, tr!("Start releasing unused memory at", "使っていないメモリを返し始める量", "开始释放闲置内存的用量"), tr!("When Kanso uses more than this in total", "Kanso 全体でこの量を超えたら", "当 Kanso 的总用量超过此值时"), step(&TARGETS, m.target_mb, "MB")),
+            row(Id::Limit, tr!("Unload hidden tabs early at", "見ていないタブを早めに片付ける量", "提前清理后台标签页的用量"), tr!("Unloaded tabs reload the next time you view them", "片付けたタブは、次に見るとき読み直す", "被清理的标签页会在下次查看时重新加载"), step(&LIMITS, m.limit_mb, "MB")),
+            row(Id::Suspend, tr!("Suspend hidden tabs after", "裏のタブを休止するまで", "后台标签页休眠前的时间"), tr!("“Never” also turns off early unloading above", "「しない」にすると、上の早めの片付けも止まる", "设为“从不”时，上面的提前清理也会停用"), step(&SUSPENDS, m.suspend_after_sec, tr!("s", "秒", "秒"))),
+            row(Id::Discard, tr!("Unload hidden tabs after", "裏のタブを片付けるまで", "后台标签页清理前的时间"), tr!("Regardless of memory use", "量に関係なく、この時間で片付ける", "与内存用量无关"), step(&DISCARDS, m.discard_after_min, tr!("min", "分", "分钟"))),
+        ];
+        let host = self.site_name();
+        if !host.is_empty() {
+            let fixed = site_in(&m.keep, &self.focused().url);
+            let note = if fixed { tr!("Always kept, because it is listed under keep in the settings file", "設定ファイルの keep に入っているため、いつも休止しません", "已写入设置文件的 keep，始终不会休眠") } else { tr!("The site you are viewing", "いま見ているサイト", "当前查看的网站") };
+            memory.push(row(Id::KeepSite, &trf!("Never suspend or unload {host}", "{host} は休止も片付けもしない", "不休眠也不清理 {host}"), note, Switch(fixed || self.keep.contains(&host))));
+        }
+        memory.push(row(Id::FreeNow, tr!("Unload hidden tabs now", "いますぐ裏のタブを片付ける", "立即清理后台标签页"), &used, Button(tr!("Unload", "片付ける", "清理").into())));
+        let found = match update::state() {
+            update::State::Idle => tr!("Press the button to look for a new version", "押すと、新しい版があるか確かめる", "点击按钮检查新版本").into(),
+            update::State::Checking => tr!("Checking…", "確かめています…", "正在检查…").into(),
+            update::State::Latest => tr!("You have the latest version", "これが最新です", "已是最新版本").into(),
+            update::State::Ready(v) => trf!("{v} is installed. Close all Kanso windows and reopen to use it", "{v} を入れました。Kanso をすべて閉じて開き直すと変わります", "已安装 {v}。关闭所有 Kanso 窗口后重新打开即可使用"),
+            update::State::Failed(e) => e.into(),
+        };
+        let rest = vec![
+            row(Id::AutoUpdate, tr!("Update automatically", "新しい版を自動で入れる", "自动更新"), tr!("Updates take effect the next time you open Kanso", "見つけたら入れておき、次に開いたときに変わる", "新版本会在后台安装，下次打开 Kanso 时生效"), Switch(g.auto_update)),
+            row(Id::Update, &format!("Kanso {}", update::VERSION), &found, Button(tr!("Check", "確かめる", "检查").into())),
+            row(Id::Setup, tr!("Show the first-run setup again", "最初の設定画面をもう一度出す", "再次显示初始设置画面"), tr!("The next time Kanso starts", "次に Kanso を起動したとき", "下次启动 Kanso 时"), Button(tr!("Show", "出す", "显示").into())),
+            row(Id::Config, tr!("Settings file", "設定ファイル", "设置文件"), tr!("Shortcuts and more. Save it and reopen Kanso to apply", "キー割り当てなど。保存して開き直すと反映", "快捷键等。保存后重新打开 Kanso 生效"), Button(tr!("Open", "開く", "打开").into())),
+        ];
+        vec![look, start, safe, ext, memory, rest]
+    }
+
+    fn refresh_settings(&self) {
+        if settings::window(self.hwnd).is_none() {
+            return;
+        }
+        let t = crate::store::Theme { font_size: settings::font_size().unwrap_or(self.cfg.theme.font_size), ..self.cfg.theme.clone() };
+        let d = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        let notice = self.notice.as_ref().filter(|n| n.1.elapsed() < Duration::from_secs(4)).map_or(String::new(), |n| n.0.clone());
+        settings::update(self.setting_pages(), self.colors, list_font(&t, d), notice);
+    }
+
+    fn close_settings(&mut self) {
+        let front = settings::window(self.hwnd) == Some(unsafe { GetForegroundWindow() });
+        settings::close();
+        if front {
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+        self.focus_page();
+    }
+
+    fn change_setting(&mut self, id: settings::Id, c: settings::Change) {
+        use settings::{Change::*, Id};
+        let on = c == Turn(true);
+        let ok = match (id, c) {
+            (Id::Language, Pick(i)) => {
+                let Some(c) = lang::CHOICES.get(i) else { return };
+                lang::set(i);
+                settings::retitle();
+                self.cfg.general.language = c.0.into();
+                let ok = self.store.set_config("general", "language", &format!("\"{}\"", c.0));
+                let f = self.store.config().0.theme.font;
+                if ok && f != self.cfg.theme.font {
+                    self.apply_font(&f);
+                    (self.font_name, self.cfg.theme.font) = (f.clone(), f);
+                }
+                ok
+            }
+            (Id::Theme, Pick(i)) => {
+                let Some(n) = theme::names(&self.cfg.theme).get(i).cloned() else { return };
+                self.apply_theme(&n);
+                self.theme = n;
+                theme::save(&self.store.dir, &self.theme)
+            }
+            (Id::Font, _) => return self.act(Action::Fonts),
+            (Id::FontSize, Step(d)) => {
+                let v = self.cfg.theme.font_size;
+                let v = if d < 0 { (v - 1.0).ceil() } else { (v + 1.0).floor() }.clamp(FONT_SIZES.0, FONT_SIZES.1);
+                self.cfg.theme.font_size = v;
+                self.font_size = v;
+                let n = self.cfg.theme.font.clone();
+                self.apply_font(&n);
+                self.store.set_config("theme", "font_size", &v.to_string())
+            }
+            (Id::Size, Pick(i)) => {
+                let Some(n) = crate::store::Theme::SIZES.get(i) else { return };
+                self.cfg.theme.size = n.to_string();
+                self.ui_size = i;
+                let f = self.cfg.theme.font.clone();
+                self.apply_font(&f);
+                self.store.set_config("theme", "size", &format!("\"{n}\""))
+            }
+            (Id::Address, Pick(i)) => {
+                if self.two_rows != (i == 1) {
+                    self.act(Action::TwoRows);
+                }
+                true
+            }
+            (Id::Marks, Turn(_)) => {
+                if self.marks != on {
+                    self.act(Action::BookmarkBar);
+                }
+                true
+            }
+            (Id::SideList, Turn(_)) => {
+                if self.sidebar != on {
+                    self.act(Action::Sidebar);
+                }
+                true
+            }
+            (Id::Dark, Turn(_)) => {
+                self.cfg.general.dark = on;
+                if let Some((_, wv)) = self.tabs.iter().find_map(|t| t.live()) {
+                    web::set_scheme(wv, self.page_scheme());
+                }
+                self.store.set_config("general", "dark", &on.to_string())
+            }
+            (Id::Search, Pick(i)) => {
+                let own = self.cfg.general.own_search.clone();
+                let Some(url) = search::engines(&own).get(i).map(|e| e.1.to_string()) else { return };
+                let ok = self.store.set_search(Some(url.as_str()).filter(|u| *u != own));
+                self.cfg.general.search = url;
+                ok
+            }
+            (Id::Startup, Pick(i)) => crate::store::Startup::ALL.get(i).is_some_and(|s| self.store.set_startup(s.0)),
+            (Id::AskProfile, Turn(_)) => self.store.set_ask_profile(on),
+            (Id::WarnHttp, Turn(_)) => {
+                self.cfg.general.warn_http = on;
+                secure::set_on(on);
+                self.store.set_config("general", "warn_http", &on.to_string())
+            }
+            (Id::SavePasswords, Turn(_)) => {
+                self.cfg.general.save_passwords = on;
+                self.store.set_config("general", "save_passwords", &on.to_string())
+            }
+            (Id::AdBlock, Turn(_)) => {
+                if self.has_ad_block() != on {
+                    self.toggle_ad_block();
+                }
+                true
+            }
+            (Id::Target | Id::Limit | Id::Suspend | Id::Discard, Step(d)) => {
+                let m = &mut self.cfg.memory;
+                let (list, v, key): (&[u64], _, _) = match id {
+                    Id::Target => (&TARGETS, &mut m.target_mb, "target_mb"),
+                    Id::Limit => (&LIMITS, &mut m.limit_mb, "limit_mb"),
+                    Id::Suspend => (&SUSPENDS, &mut m.suspend_after_sec, "suspend_after_sec"),
+                    _ => (&DISCARDS, &mut m.discard_after_min, "discard_after_min"),
+                };
+                let Some(n) = settings::next(list, *v, d) else { return };
+                *v = n;
+                self.store.set_config("memory", key, &n.to_string())
+            }
+            (Id::KeepSite, _) => {
+                self.act(Action::TabKeep);
+                true
+            }
+            (Id::FreeNow, _) => {
+                self.act(Action::FreeMemory);
+                true
+            }
+            (Id::AutoUpdate, Turn(_)) => {
+                self.cfg.general.auto_update = on;
+                self.store.set_config("general", "auto_update", &on.to_string())
+            }
+            (Id::Update, _) => {
+                update::check(self.hwnd, WM_UPDATE);
+                true
+            }
+            (Id::Browser, _) => browser::choose(),
+            (Id::Setup, _) => return self.act(Action::Setup),
+            (Id::ClearLogins, _) => return self.act(Action::PasswordsClear),
+            (Id::ClearHistory, _) => return self.act(Action::HistoryClear),
+            (Id::NewTheme | Id::EditTheme, _) => {
+                self.close_settings();
+                let old = Some(self.theme.clone()).filter(|_| id == Id::EditTheme);
+                let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+                return maker::open(self.hwnd, old, self.colors, self.colors, self.dark, font);
+            }
+            (Id::Import | Id::Extensions | Id::Config, _) => {
+                self.close_settings();
+                return self.act(match id {
+                    Id::Import => Action::Import,
+                    Id::Extensions => Action::Extensions,
+                    _ => Action::Config,
+                });
+            }
+            _ => return,
+        };
+        if !ok {
+            self.say(tr!("Could not save. There may be a mistake in the settings file", "保存できませんでした。設定ファイルに書き間違いがあるかもしれません", "无法保存。设置文件中可能有书写错误"));
+        }
+    }
+
+    fn apply_save_passwords(&self) {
+        for t in &self.tabs {
+            if let Some((_, wv)) = t.live() {
+                web::set_save_passwords(wv, self.cfg.general.save_passwords);
+            }
+        }
+    }
+
+    fn site_name(&self) -> String {
+        search::host(&self.focused().url).split(':').next().unwrap_or("").to_string()
+    }
+
+    fn has_login(&self) -> bool {
+        !self.sites.is_empty() && vault::site(&self.focused().url).is_some_and(|s| self.sites.contains(&s))
+    }
+
+    fn password_fill(&mut self) {
+        let Some(site) = vault::site(&self.focused().url) else { return };
+        let Some(v) = vault::load(&self.store.dir) else {
+            self.say(tr!("Could not read the saved passwords", "保存したパスワードを読めません", "无法读取已保存的密码"));
+            return;
+        };
+        self.logins = v.into_iter().filter(|l| l.site == site).map(|l| l.user).collect();
+        match self.logins.as_slice() {
+            [] => self.say(tr!("No password for this site", "このサイトのパスワードはありません", "没有此网站的密码")),
+            [u] => {
+                let u = u.clone();
+                self.fill_login(&u);
+            }
+            _ => self.show_palette(Mode::Logins, ""),
+        }
+    }
+
+    fn fill_login(&mut self, user: &str) {
+        let t = self.focused();
+        let (Some(site), Some(origin), Some((_, wv))) = (vault::site(&t.url), vault::origin(&t.url), t.live()) else { return };
+        let v = vault::load(&self.store.dir).unwrap_or_default();
+        let Some(l) = v.iter().find(|l| l.site == site && l.user == user) else { return };
+        web::run_script(wv, &vault::fill_script(&origin, l), |r| {
+            match r.as_str() {
+                "2" => {}
+                "1" => post(Ev::Say(tr!("User name filled in. Press again on the next screen", "名前を入力しました。次の画面でもう一度押してください", "已填入用户名。请在下一个画面再按一次"))),
+                _ => post(Ev::Say(tr!("No field to fill in was found", "入力できる欄が見つかりません", "找不到可填写的输入框"))),
+            }
+        });
+    }
+
+    fn import(&mut self, path: &std::path::Path) -> String {
+        let Ok(raw) = std::fs::read(path) else { return tr!("Could not read the file.", "ファイルを読めませんでした。", "无法读取文件。").into() };
+        let text = String::from_utf8_lossy(&raw);
+        if text.trim_start_matches('\u{feff}').trim_start().starts_with('<') {
+            let v = books::parse_html(&text);
+            if v.is_empty() {
+                return tr!("No bookmarks were found.", "ブックマークが見つかりませんでした。", "没有找到书签。").into();
+            }
+            let all = books::pages(&v).len();
+            self.book_sel.clear();
+            let r = match self.store.add_bookmarks(v) {
+                Ok((n, moved)) => trf!(
+                    "Added {n} bookmarks.\nAlready there: {} ({moved} of them moved into folders)", "ブックマークを {n} 件追加しました。\nすでにあったもの: {} 件（うち {moved} 件をフォルダーへ移しました）", "已添加 {n} 个书签。\n已存在：{} 个（其中 {moved} 个已移入文件夹）",
+                    all.saturating_sub(n)
+                ),
+                Err(_) => tr!("Could not save bookmarks.", "ブックマークを保存できませんでした。", "无法保存书签。").into(),
+            };
+            self.want_icons();
+            return r;
+        }
+        let Some((new, skipped)) = vault::parse_csv(&text) else {
+            return tr!("This file cannot be imported.\nChoose a CSV file for passwords or an HTML file for bookmarks.", "取り込める形ではありませんでした。\nパスワードは CSV、ブックマークは HTML で書き出したファイルを選んでください。", "此文件无法导入。\n密码请选择导出的 CSV 文件，书签请选择 HTML 文件。").into();
+        };
+        let Some(mut all) = vault::load(&self.store.dir) else {
+            return tr!("Stopped, because the previously imported passwords could not be read.\nNothing was overwritten.", "前に取り込んだパスワードを読めないため、中止しました。\n上書きはしていません。", "无法读取之前导入的密码，因此已中止。\n没有覆盖任何内容。").into();
+        };
+        let (added, updated) = vault::merge(&mut all, new);
+        if !vault::save(&self.store.dir, &all) {
+            return tr!("Could not save the passwords.", "パスワードを保存できませんでした。", "无法保存密码。").into();
+        }
+        self.sites = all.into_iter().map(|l| l.site).collect();
+        trf!(
+            "Imported passwords into profile “{}”.\nAdded {added}, updated {updated}, unusable rows {skipped}\n\nThe CSV file you chose contains your passwords as plain text.\nWhen you are done, delete it and empty the Recycle Bin.", "プロファイル「{}」にパスワードを取り込みました。\n追加 {added} 件、更新 {updated} 件、使えない行 {skipped} 件\n\n\
+             選んだ CSV ファイルには、パスワードがそのまま書かれています。\n用が済んだら削除し、ごみ箱も空にしてください。", "已将密码导入用户配置“{}”。\n新增 {added} 条，更新 {updated} 条，无法使用 {skipped} 行\n\n您选择的 CSV 文件中直接写有密码。\n用完后请删除该文件，并清空回收站。",
+            self.profile.name
+        )
+    }
+
+    fn mark_taskbar(&mut self) {
+        if !self.marked && self.store.all_profiles().len() > 1 {
+            self.marked = taskbar::mark(self.hwnd, &self.profile).is_ok();
+        }
+    }
+
+    fn open_profile(&mut self, id: &str) {
+        let ok = std::env::current_exe().and_then(|e| {
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            std::process::Command::new(e).args(["--profile", id]).spawn()
+        });
+        if ok.is_err() {
+            self.say(tr!("Could not open the profile", "プロファイルを開けませんでした", "无法打开用户配置"));
+        }
+    }
+
+    fn palette_delete(&mut self) {
+        let Some(it) = self.pal.items.get(self.pal.sel).cloned() else { return };
+        match it.what {
+            What::Tab(id) => {
+                self.close_tab(id);
+            }
+            What::Book(u) => {
+                self.book_sel.clear();
+                self.store.toggle_bookmark(&u, "");
+            }
+            What::Hist(u) => self.store.forget(&u),
+            What::Got(p) => self.downloads.forget(&p),
+            What::Ext(id, _) => {
+                self.jobs.push_back(Job::Remove(id));
+                self.run_jobs();
+            }
+            _ => return,
+        }
+        self.redraw();
+        self.refresh_palette();
+    }
+
+    fn act(&mut self, a: Action) {
+        use Action::*;
+        if self.pal.open {
+            self.hide_palette();
+        }
+        if a != Open {
+            self.close_addr();
+        }
+        let area = self.areas().panes;
+        match a {
+            Palette => self.show_palette(Mode::All, ""),
+            Commands => self.show_palette(Mode::Commands, ""),
+            Open => {
+                let u = self.focused().url.clone();
+                if self.fullscreen.is_some() || self.page_full.is_some() {
+                    self.show_palette(Mode::Open, &u);
+                } else {
+                    self.open_addr(&u);
+                }
+            }
+            TabNew => {
+                let id = self.add_tab(String::new(), String::new());
+                self.show_tab(id);
+                self.focus_page();
+            }
+            Links => self.show_palette(Mode::Links, ""),
+            Tabs => self.show_palette(Mode::Tabs, ""),
+            Bookmarks => self.show_palette(Mode::Bookmarks, ""),
+            BookmarkBar => {
+                self.marks = !self.marks;
+                self.want_icons();
+                self.grab = None;
+                self.save = true;
+                self.arrange();
+            }
+            BookmarkTree => {
+                self.books = !self.books;
+                self.want_icons();
+                self.grab = None;
+                self.save = true;
+                self.arrange();
+            }
+            History => self.show_palette(Mode::History, ""),
+            Downloads => {
+                self.downloads.update();
+                self.show_palette(Mode::Downloads, "");
+            }
+            ProfileAsk => {
+                let on = !self.store.ask_profile();
+                self.say(if !self.store.set_ask_profile(on) {
+                    tr!("Could not save the setting", "設定を保存できませんでした", "无法保存设置")
+                } else if on {
+                    tr!("The profile picker will be shown from the next start", "次の起動から、プロファイルの選択画面を出します", "从下次启动起显示用户配置选择画面")
+                } else {
+                    tr!("The last profile will open directly from the next start", "次の起動から、最後に開いたプロファイルをそのまま開きます", "从下次启动起直接打开上次的用户配置")
+                });
+            }
+            Profiles => self.show_palette(Mode::Profiles, ""),
+            PasswordFill => self.password_fill(),
+            Settings => {
+                let t = &self.cfg.theme;
+                let d = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+                settings::open(self.hwnd, self.setting_pages(), self.colors, list_font(t, d), t.font_size);
+            }
+            Setup => {
+                let ok = self.store.set_setup(true);
+                self.say(if ok { tr!("Close all Kanso windows and start again to see the first-run setup", "Kanso をすべて閉じて起動すると、最初の設定画面が出ます", "关闭所有 Kanso 窗口后重新启动，即可看到初始设置画面") } else { tr!("Could not save the setting", "設定を保存できませんでした", "无法保存设置") });
+            }
+            SearchEngine => {
+                self.show_palette(Mode::Engines, "");
+                let g = &self.cfg.general;
+                self.pal.sel = search::engines(&g.own_search).iter().position(|e| e.1 == g.search).unwrap_or(0);
+            }
+            Startup => {
+                let now = self.store.startup(self.cfg.general.restore);
+                self.show_palette(Mode::Startup, "");
+                self.pal.sel = crate::store::Startup::ALL.iter().position(|v| v.0 == now).unwrap_or(0);
+            }
+            AdBlock => self.toggle_ad_block(),
+            Themes => {
+                self.show_palette(Mode::Themes, "");
+                self.pal.sel = theme::names(&self.cfg.theme).iter().position(|n| *n == self.theme).unwrap_or(0);
+            }
+            Fonts => {
+                self.fonts = crate::ui::font_names();
+                self.show_palette(Mode::Fonts, "");
+                self.pal.sel = self.fonts.iter().position(|n| n.eq_ignore_ascii_case(&self.cfg.theme.font)).unwrap_or(0);
+                self.pal.step(Move::By(0));
+            }
+            Extensions => {
+                let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
+                self.found = ext::discover(&local);
+                self.show_palette(Mode::Extensions, "");
+            }
+            PasswordsClear => self.show_palette(Mode::ConfirmLogins, ""),
+            Import => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_PICK, WPARAM(0), LPARAM(0));
+            },
+            HistoryClear => self.show_palette(Mode::ConfirmClear, ""),
+            TabClose => self.close_tab(self.focus),
+            TabReopen => match self.closed.pop() {
+                Some((u, t)) => {
+                    let id = self.add_tab(u, t);
+                    self.show_tab(id);
+                    self.focus_page();
+                }
+                None => self.say(tr!("No closed tab to reopen", "開き直せるタブがありません", "没有可以重新打开的标签页")),
+            },
+            TabNext | TabPrev => {
+                let n = self.tabs.len();
+                let i = self.tabs.iter().position(|t| t.id == self.focus).unwrap_or(0);
+                let j = if a == TabNext { (i + 1) % n } else { (i + n - 1) % n };
+                self.show_tab(self.tabs[j].id);
+                self.focus_page();
+            }
+            Tab1 | Tab2 | Tab3 | Tab4 | Tab5 | Tab6 | Tab7 | Tab8 | Tab9 => {
+                let i = if a == Tab9 { self.tabs.len() - 1 } else { a as usize - Tab1 as usize };
+                if let Some(id) = self.tabs.get(i).map(|t| t.id) {
+                    self.show_tab(id);
+                    self.focus_page();
+                }
+            }
+            TabKeep => {
+                let host = search::host(&self.focused().url).split(':').next().unwrap_or("").to_string();
+                if host.is_empty() {
+                    return;
+                }
+                if let Some(i) = self.keep.iter().position(|k| *k == host) {
+                    self.keep.remove(i);
+                    self.say(&trf!("{host} can be suspended and unloaded again", "{host} を休止・破棄の対象に戻しました", "{host} 已恢复为可休眠、可清理"));
+                } else if self.kept(&self.focused().url) {
+                    self.say(tr!("Always kept by keep in the settings file", "設定ファイルの keep で対象外になっています", "已由设置文件的 keep 排除"));
+                } else {
+                    self.say(&trf!("{host} will not be suspended or unloaded", "{host} は休止も破棄もしません", "{host} 不会被休眠或清理"));
+                    self.keep.push(host);
+                }
+                self.save = true;
+            }
+            SplitRight | SplitDown => {
+                self.split(if a == SplitRight { Axis::Row } else { Axis::Col });
+                self.show_palette(Mode::All, "");
+            }
+            PaneClose => {
+                if self.layout.leaves().len() > 1 {
+                    let id = self.focus;
+                    self.remove_pane(id);
+                    if self.tab(id).is_some_and(|t| t.is_start()) {
+                        self.drop_tab(id);
+                    }
+                    self.arrange();
+                    self.focus_page();
+                }
+            }
+            FocusLeft | FocusDown | FocusUp | FocusRight => {
+                let s = match a {
+                    FocusLeft => Side::Left,
+                    FocusDown => Side::Down,
+                    FocusUp => Side::Up,
+                    _ => Side::Right,
+                };
+                if let Some(id) = self.layout.neighbor(self.focus, s, area) {
+                    self.focus_pane(id);
+                    self.focus_page();
+                    self.redraw();
+                }
+            }
+            ResizeLeft | ResizeDown | ResizeUp | ResizeRight => {
+                let s = match a {
+                    ResizeLeft => Side::Left,
+                    ResizeDown => Side::Down,
+                    ResizeUp => Side::Up,
+                    _ => Side::Right,
+                };
+                if self.layout.resize(self.focus, s, 0.03) {
+                    self.save = true;
+                    self.arrange();
+                }
+            }
+            Back if self.focused().warn.is_some() => self.answer(self.focus, false),
+            Reload if self.focused().warn.is_some() => {
+                let u = self.focused().url.clone();
+                self.go(self.focus, u);
+                self.arrange();
+            }
+            Back | Forward => {
+                if let Some((_, w)) = self.focused().live() {
+                    unsafe {
+                        let _ = if a == Back { w.GoBack() } else { w.GoForward() };
+                    }
+                }
+            }
+            Reload => {
+                let id = self.focus;
+                if let Some((_, w)) = self.focused().live() {
+                    unsafe {
+                        let _ = w.Reload();
+                    }
+                } else if let Some(t) = self.tab_mut(id) {
+                    t.error = None;
+                    self.arrange();
+                }
+            }
+            VideoOnly => {
+                let t = self.focused();
+                let (w, u) = (t.wid(), t.url.clone());
+                if !video::is_video(&u) {
+                    return self.say(tr!("Available while a YouTube video is open", "YouTubeの動画を開いているときに使えます", "打开 YouTube 视频时可用"));
+                }
+                match t.live() {
+                    Some((_, wv)) => web::run_script(wv, video::STATE_SCRIPT, move |j| {
+                        let (sec, on): (u64, u8) = serde_json::from_str(&j).unwrap_or_default();
+                        post(Ev::Video(w, u, sec, on == 1));
+                    }),
+                    None => post(Ev::Video(w, u, 0, false)),
+                }
+            }
+            BookmarkToggle => {
+                let t = self.focused();
+                if t.url.is_empty() {
+                    return;
+                }
+                let (u, n, png) = (video::page(&t.url), t.name().to_string(), t.icon_png.clone());
+                self.book_sel.clear();
+                let on = self.store.toggle_bookmark(&u, &n);
+                if on {
+                    self.icons.put(&u, &png);
+                    self.want_icons();
+                }
+                self.say(if on { tr!("Bookmark added", "ブックマークに追加しました", "已添加书签") } else { tr!("Bookmark removed", "ブックマークを解除しました", "已移除书签") });
+            }
+            CopyUrl => {
+                let u = video::page(&self.focused().url);
+                if !u.is_empty() {
+                    let ok = copy(self.hwnd, &u);
+                    self.say(if ok { tr!("URL copied", "URLをコピーしました", "已复制网址") } else { tr!("Could not copy", "コピーできませんでした", "无法复制") });
+                }
+            }
+            External => {
+                let u = &video::page(&self.focused().url);
+                if u.starts_with("http://") || u.starts_with("https://") {
+                    shell_open(u);
+                }
+            }
+            Sidebar => {
+                self.sidebar = !self.sidebar;
+                self.save = true;
+                self.arrange();
+            }
+            TwoRows => {
+                self.two_rows = !self.two_rows;
+                if !self.store.set_two_rows(self.two_rows) {
+                    self.say(tr!("Could not save the address bar position", "段の数を保存できませんでした", "无法保存地址栏位置"));
+                }
+                self.arrange();
+                if self.addr.open {
+                    self.place_addr();
+                }
+            }
+            Fullscreen => {
+                let on = self.fullscreen.is_none();
+                self.page_full = None;
+                self.set_window_full(on);
+                self.arrange();
+            }
+            FreeMemory => {
+                let ids: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        !self.layout.contains(t.id) && t.live().is_some() && !t.audio && !t.dirty && t.downloads == 0 && !self.kept(&t.url)
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                let n = ids.len();
+                ids.into_iter().for_each(|id| self.discard(id));
+                self.say(&if n == 0 { tr!("No tabs to unload", "片付けられるタブはありません", "没有可清理的标签页").into() } else { trf!("Tabs unloaded: {n}", "{n}個のタブを片付けました", "已清理 {n} 个标签页") });
+            }
+            Config => shell_open(&self.store.config_path().to_string_lossy()),
+            DevTools => {
+                if let Some((_, w)) = self.focused().live() {
+                    unsafe {
+                        let _ = w.OpenDevToolsWindow();
+                    }
+                }
+            }
+        }
+    }
+
+    fn record(&mut self, w: Wid) {
+        let Some(t) = self.cur(w) else { return };
+        if t.loading || t.recorded == t.url {
+            return;
+        }
+        t.recorded = t.url.clone();
+        let (u, n) = (video::page(&t.url), t.title.clone());
+        self.store.visit(&u, &n);
+    }
+
+    fn handle(&mut self, e: Ev) {
+        match e {
+            Ev::EnvReady(Ok(env)) => {
+                self.env = Some(env);
+                self.env_state = Env::Ready;
+                self.arrange();
+                self.run_jobs();
+            }
+            Ev::EnvReady(Err(e)) => {
+                self.env_state = Env::None;
+                if !self.jobs.is_empty() {
+                    self.drop_jobs(&e);
+                }
+                let shown = self.layout.leaves();
+                for t in self.tabs.iter_mut().filter(|t| shown.contains(&t.id) && !t.url.is_empty()) {
+                    t.error = Some(if e == web::missing() { e.clone() } else { trf!("Could not start WebView2: {}", "WebView2 を開始できません: {}", "无法启动 WebView2：{}", e.trim()) });
+                }
+                self.redraw();
+            }
+            Ev::Controller(w, r) => self.controller_ready(w, r),
+            Ev::Plain(w, u, moved) => {
+                let hwnd = self.hwnd;
+                let Some(t) = self.cur(w) else { return };
+                let h = search::host(&u).to_string();
+                if moved || t.raised.as_ref().is_some_and(|r| r.0 == h && r.1.elapsed().as_secs() < 10) {
+                    return self.warn(w, u);
+                }
+                t.probing = Some(u.clone());
+                t.loading = true;
+                secure::probe(w, u, hwnd, WM_PROBE);
+                self.redraw();
+            }
+            Ev::Probed(w, u, r) => {
+                let Some(t) = self.cur(w).filter(|t| t.probing.as_ref() == Some(&u)) else { return };
+                match r {
+                    Probe::No => self.warn(w, u),
+                    Probe::Yes => {
+                        t.raised = Some((search::host(&u).into(), Instant::now()));
+                        self.go_fresh(w.0, secure::https(&u));
+                    }
+                    Probe::NoSite => {
+                        secure::allow_once(&u);
+                        self.go_fresh(w.0, u);
+                    }
+                }
+                self.redraw();
+            }
+            Ev::NavStart(w) => {
+                let hidden = self.cur(w).is_some_and(|t| t.warn.is_some());
+                if self.cfg.memory.target_mb > 0 {
+                    unsafe { SetTimer(Some(self.hwnd), LOAD_TIMER, LOAD_GIVE, None) };
+                }
+                if let Some(t) = self.cur(w) {
+                    t.loading = true;
+                    t.dirty = false;
+                    t.recorded.clear();
+                    (t.warn, t.probing) = (None, None);
+                }
+                if hidden {
+                    self.arrange();
+                }
+                self.redraw();
+            }
+            Ev::NavDone(w, ok) => {
+                self.give_gap = GIVE_GAP;
+                if self.cur(w).is_some_and(|t| t.probing.is_some() || t.warn.is_some()) {
+                    return;
+                }
+                if let Some(t) = self.cur(w) {
+                    t.loading = false;
+                    t.settle = Some(Instant::now());
+                    if !ok {
+                        t.recorded = t.url.clone();
+                    }
+                }
+                if ok {
+                    self.record(w);
+                }
+                self.redraw();
+            }
+            Ev::Source(w, u) => {
+                if self.cur(w).is_some_and(|t| t.url != u) {
+                    self.give_gap = GIVE_GAP;
+                }
+                if let Some(t) = self.cur(w) {
+                    t.url = u;
+                    t.settle = Some(Instant::now());
+                    self.save = true;
+                }
+                self.redraw();
+            }
+            Ev::Title(w, s) => {
+                if let Some(t) = self.cur(w) {
+                    t.title = s;
+                    self.save = true;
+                }
+                self.record(w);
+                if w.0 == self.focus {
+                    self.update_caption();
+                }
+                self.redraw();
+            }
+            Ev::Audio(w, on) => {
+                if let Some(t) = self.cur(w) {
+                    t.audio = on;
+                    if t.hidden.is_some() {
+                        t.hidden = Some(Instant::now());
+                    }
+                }
+                self.redraw();
+            }
+            Ev::Zoom(w, z) => {
+                if let Some(t) = self.cur(w) {
+                    t.zoom = z;
+                }
+                self.redraw();
+            }
+            Ev::IconsReady => {
+                self.icons.collect();
+                self.redraw();
+            }
+            Ev::Favicon(w, src, png) => {
+                let i = Icon::from_bytes(&png);
+                if i.is_some() && books::pages(&self.store.bookmarks).iter().any(|b| search::host(&b.url) == search::host(&src)) {
+                    self.icons.put(&src, &png);
+                }
+                if let Some(t) = self.cur(w) {
+                    t.icon = i;
+                    t.icon_png = png;
+                }
+                self.redraw();
+            }
+            Ev::NewWindow(w, n, user, ctrl) => {
+                if self.cur(w).is_none() || (!user && self.focus != w.0) {
+                    n.finish(None);
+                    return;
+                }
+                let back = ctrl || self.middle.take().is_some_and(|m| m.elapsed() < Duration::from_secs(1));
+                let id = self.add_tab(String::new(), String::new());
+                if let Some(t) = self.tab_mut(id) {
+                    t.pending = Some(n);
+                }
+                if back {
+                    self.arrange();
+                } else {
+                    if self.layout.contains(w.0) {
+                        self.focus_pane(w.0);
+                    }
+                    self.show_tab(id);
+                }
+            }
+            Ev::CloseRequested(w) => {
+                if self.cur(w).is_some() {
+                    self.close_tab(w.0);
+                }
+            }
+            Ev::PageFullscreen(w, on) => {
+                if self.cur(w).is_some() {
+                    if on && self.focus == w.0 {
+                        self.set_page_full(Some(w.0));
+                    } else if !on && self.page_full == Some(w.0) {
+                        self.set_page_full(None);
+                    }
+                }
+            }
+            Ev::PageFocused(w) => {
+                if self.cur(w).is_some() && self.focus != w.0 && self.layout.contains(w.0) {
+                    self.focus_pane(w.0);
+                    self.redraw();
+                }
+            }
+            Ev::ReadAt(w, url, y) => {
+                if let Some(t) = self.cur(w) {
+                    t.at = (url, y);
+                }
+            }
+            Ev::Video(w, u, sec, on) => {
+                if self.cur(w).is_none_or(|t| t.url != u) {
+                    return;
+                }
+                let Some(to) = video::other(&u, sec, on) else { return };
+                self.discard(w.0);
+                self.go(w.0, to);
+                self.arrange();
+                self.focus_page();
+            }
+            Ev::Prepared(w) => {
+                let Some(t) = self.cur(w) else { return };
+                let Some((_, wv)) = t.live() else { return };
+                let wv = wv.clone();
+                if let Some(p) = t.pending.take() {
+                    t.loading = false;
+                    p.finish(Some(&wv));
+                } else {
+                    let u = wide(&t.url);
+                    if unsafe { wv.Navigate(PCWSTR(u.as_ptr())) }.is_err() {
+                        t.loading = false;
+                        t.error = Some(tr!("This URL cannot be opened", "このURLは開けません", "无法打开此网址").into());
+                        self.redraw();
+                    }
+                }
+            }
+            Ev::Dirty(w) => {
+                if let Some(t) = self.cur(w) {
+                    t.dirty = true;
+                }
+            }
+            Ev::StoreAdd(w) => {
+                let Some(id) = self.cur(w).and_then(|t| webstore::id_of(&t.url).map(String::from)) else { return };
+                if !self.fetching {
+                    self.fetching = true;
+                    self.say(tr!("Downloading the extension", "拡張機能を取り寄せています", "正在获取扩展程序"));
+                    webstore::fetch(id.clone(), self.ext_root(), format!("{id}{}", now()), self.hwnd, WM_STORE);
+                }
+            }
+            Ev::StoreRemove(w) => {
+                let id = self.cur(w).and_then(|t| webstore::id_of(&t.url).map(String::from));
+                if let Some(a) = self.added.iter().find(|a| Some(&a.id) == id.as_ref()).cloned() {
+                    self.say(&trf!("Removed “{}”. Reload the page to update it", "「{}」を削除しました。ページを再読み込みすると表示も変わります", "已删除“{}”。重新加载页面后显示会更新", a.name));
+                    self.jobs.push_back(Job::Remove(a.id));
+                    self.run_jobs();
+                }
+            }
+            Ev::StoreDone(add, s) => {
+                self.fetching = false;
+                self.say(&s);
+                if let Some((dir, name)) = add {
+                    self.jobs.push_back(Job::Add(dir, name));
+                    self.run_jobs();
+                }
+            }
+            Ev::MiddleClick => self.middle = Some(Instant::now()),
+            Ev::Download(w, d) => {
+                if let Some(t) = self.cur(w) {
+                    t.downloads = (t.downloads + d).max(0);
+                }
+                self.downloads.update();
+                self.redraw();
+                self.refresh_downloads();
+            }
+            Ev::DownloadNew(op) => {
+                self.downloads.start(op);
+                self.redraw();
+                self.refresh_downloads();
+            }
+            Ev::Suspended(w, ok) => {
+                if ok {
+                    self.give_gap = GIVE_GAP;
+                }
+                if let Some(t) = self.cur(w) {
+                    t.suspending = false;
+                    if t.hidden.is_some() {
+                        t.suspended = ok;
+                    }
+                }
+                self.redraw();
+            }
+            Ev::Crashed(w, whole) => {
+                if self.cur(w).is_none() {
+                    return;
+                }
+                let ids: Vec<TabId> = if whole { self.tabs.iter().map(|t| t.id).collect() } else { vec![w.0] };
+                for id in ids {
+                    let seen = self.layout.contains(id);
+                    self.discard(id);
+                    if let Some(t) = self.tab_mut(id)
+                        && seen
+                        && !t.url.is_empty()
+                    {
+                        t.error = Some(tr!("The page process stopped", "ページのプロセスが停止しました", "页面进程已停止").into());
+                    }
+                }
+                if whole {
+                    self.helper = Page::None;
+                    self.job_busy = false;
+                    self.jobs.clear();
+                    self.env = None;
+                    self.env_state = Env::None;
+                }
+                self.arrange();
+            }
+            Ev::Links(w, j) => {
+                if self.pal.open && self.pal.mode == Mode::Links && self.focused().wid() == w {
+                    let raw: Vec<(usize, String, String, u8, u8)> = serde_json::from_str(&j).unwrap_or_default();
+                    let v = raw.into_iter().map(|(index, text, url, f, v)| Link { index, text, url, field: f == 1, visible: v == 1 });
+                    self.pal.links = Some(v.collect());
+                    self.refresh_palette();
+                }
+            }
+            Ev::Act(a) => {
+                self.act(a);
+                self.redraw();
+            }
+            Ev::Enter if self.focused().warn.is_some() => self.answer(self.focus, false),
+            Ev::Enter if self.no_webview() => shell_open(web::GET_WEBVIEW),
+            Ev::Enter => self.act(Action::Open),
+            Ev::CtrlEnter => self.answer(self.focus, true),
+            Ev::Typed(c) => {
+                if !self.pal.open {
+                    if !self.focused().is_start() || c == b' ' as u16 {
+                        return;
+                    }
+                    if self.fullscreen.is_none() {
+                        if !self.addr.open {
+                            self.open_addr("");
+                        }
+                        return self.addr.type_char(c);
+                    }
+                    self.show_palette(Mode::Open, "");
+                }
+                self.pal.type_char(c);
+            }
+            Ev::AddrEnter(mods) => {
+                let q = self.addr.text();
+                self.close_addr();
+                if !q.is_empty() {
+                    let u = search::as_url(&q).unwrap_or_else(|| search::search_url(&self.cfg.general.search, &q));
+                    self.open(u, how(mods));
+                }
+            }
+            Ev::AddrClose => self.close_addr(),
+            Ev::AddrBlur => {
+                let fg = unsafe { GetForegroundWindow() };
+                let away = self.addr_auto && self.wants_addr() && fg != self.hwnd && fg != self.pal.hwnd;
+                if !self.addr.focused() && !away {
+                    self.close_addr();
+                }
+            }
+            Ev::PaletteInput => self.palette_input(),
+            Ev::PaletteMove(d) => {
+                self.pal.step(Move::By(d));
+                if let Some(What::Theme(n)) = self.pal.items.get(self.pal.sel).map(|i| i.what.clone()) {
+                    self.trying = true;
+                    self.apply_theme(&n);
+                }
+                if let Some(What::Font(n)) = self.pal.items.get(self.pal.sel).map(|i| i.what.clone()) {
+                    self.trying_font = true;
+                    self.apply_font(&n);
+                }
+            }
+            Ev::PaletteEnter(m) => self.choose(m),
+            Ev::PaletteDelete => self.palette_delete(),
+            Ev::PaletteClick(x, y) => match self.pal.row_at(y) {
+                Some(i) => {
+                    self.pal.sel = i;
+                    self.choose(web::mods());
+                }
+                None => self.pal.click_hint(x, y),
+            },
+            Ev::PaletteHover(y) => self.pal.hover(y),
+            Ev::PaletteWheel(d, y) => self.pal.wheel(d, y),
+            Ev::PaletteClose => self.hide_palette(),
+            Ev::PaletteBlur => self.hide_palette(),
+            Ev::Resized => {
+                let min = unsafe { IsIconic(self.hwnd) }.as_bool();
+                self.minimized = min;
+                self.save = true;
+                self.arrange();
+            }
+            Ev::Moved => {
+                for t in &self.tabs {
+                    if let Some((c, _)) = t.live() {
+                        unsafe {
+                            let _ = c.NotifyParentWindowPositionChanged();
+                        }
+                    }
+                }
+                self.save = true;
+            }
+            Ev::Activated(on) => {
+                let fg = unsafe { GetForegroundWindow() };
+                let early = on && fg != self.hwnd && fg != self.pal.hwnd && settings::window(self.hwnd) != Some(fg);
+                unsafe {
+                    if early {
+                        SetTimer(Some(self.hwnd), FOCUS_TIMER, 100, None);
+                    } else {
+                        let _ = KillTimer(Some(self.hwnd), FOCUS_TIMER);
+                    }
+                }
+                if on {
+                    self.mark_taskbar();
+                }
+                if on && !early {
+                    if fg == self.hwnd && !self.pal.open {
+                        settings::close();
+                    }
+                    self.check_covered();
+                    self.focus_page();
+                }
+            }
+            Ev::Dpi(d) => {
+                self.font = Font::new(&self.cfg.theme, d);
+                self.pal_font = list_font(&self.cfg.theme, d);
+                self.arrange();
+            }
+            Ev::AltClick(x, y) => match self.tab_at(x, y) {
+                Some(id) => {
+                    self.press = Hit::None;
+                    self.close_tab(id);
+                }
+                None => self.handle(Ev::Click(x, y)),
+            },
+            Ev::Click(x, y) => {
+                let a = self.areas();
+                self.press = self.hit(x, y);
+                if let Hit::Tab(id) = self.press {
+                    self.show_tab(id);
+                } else if self.press == Hit::Address {
+                    self.act(Action::Open);
+                } else if self.press != Hit::None {
+                    if let Hit::Mark(i) = self.press {
+                        self.grab = Some(Grab { paths: vec![vec![i]], from: (x, y), moved: false, to: None });
+                        self.capture();
+                    } else if let Some(b) = a.books {
+                        if self.press == Hit::BookEdge {
+                            self.edge = Some(x - b.x);
+                            self.capture();
+                        } else if matches!(self.press, Hit::Book(_) | Hit::BookPane) {
+                            self.book_press(b, x, y);
+                        }
+                    }
+                    return;
+                } else if let Some(id) = self.side_tab(&a, x, y) {
+                    self.show_tab(id);
+                } else if let Some((id, _)) = self.layout.rects(a.panes).into_iter().find(|(_, r)| r.contains(x, y)) {
+                    self.focus_pane(id);
+                    self.addr_left = true;
+                    let r = self.layout.rects(a.panes).into_iter().find(|p| p.0 == id).unwrap().1;
+                    if self.no_webview() && (4..5).contains(&((y - r.y).div_euclid(self.font.lh))) {
+                        shell_open(web::GET_WEBVIEW);
+                    }
+                }
+                self.focus_page();
+                self.redraw();
+                if let Hit::Tab(_) = self.press {
+                    self.grip = Some((x, y));
+                    self.capture();
+                }
+            }
+            Ev::Dragged | Ev::ThemeMade(..) => {}
+            Ev::Grip => self.keep_grip(),
+            Ev::Release(x, y) => {
+                self.grip = None;
+                if std::mem::take(&mut self.carried) {
+                    self.press = Hit::None;
+                    self.focus_page();
+                    return self.redraw();
+                }
+                if self.addr.open && self.press != Hit::Address {
+                    post(Ev::AddrClose);
+                }
+                if self.edge.take().is_some() {
+                    self.press = Hit::None;
+                    self.save = true;
+                    self.redraw();
+                    return;
+                }
+                let band = self.band.take().is_some_and(|b| b.moved);
+                let grab = self.grab.take().filter(|g| g.moved);
+                if band || grab.is_some() {
+                    self.press = Hit::None;
+                    if let Some(Grab { paths, to: Some(t), .. }) = grab
+                        && let Some(new) = books::relocate(&mut self.store.bookmarks, &paths, &t.parent, t.at)
+                    {
+                        self.books_changed();
+                        if new.len() > 1 {
+                            self.book_sel = new;
+                        }
+                    }
+                    self.redraw();
+                    return;
+                }
+                if matches!(self.press, Hit::Book(_) | Hit::BookPane) && !self.book_sel.is_empty() {
+                    self.book_sel.clear();
+                    self.redraw();
+                }
+                let h = self.hit(x, y);
+                if std::mem::replace(&mut self.press, Hit::None) != h {
+                    return;
+                }
+                match h {
+                    Hit::None | Hit::Tab(_) | Hit::Address | Hit::BookPane | Hit::BookEdge | Hit::MarkBar => return,
+                    Hit::Mark(i) => {
+                        self.mark_click(i, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here });
+                        if self.store.bookmarks.get(i).is_some_and(|b| b.children.is_some()) {
+                            return;
+                        }
+                    }
+                    Hit::MarkMore => {
+                        let n = self.areas().marks.map_or(0, |b| self.mark_rects(b).0.len());
+                        return self.mark_menu(self.links(&self.store.bookmarks[n..]), None);
+                    }
+                    Hit::TabX(id) => self.close_tab(id),
+                    Hit::TabNew => self.act(Action::TabNew),
+                    Hit::Back => self.act(Action::Back),
+                    Hit::Forward => self.act(Action::Forward),
+                    Hit::TabR(id) if id == self.focus && !self.focused().loading => self.act(Action::Reload),
+                    Hit::TabR(id) => match self.tab(id).and_then(|t| t.live().map(|l| (l.1, t.loading))) {
+                        Some((w, loading)) => unsafe {
+                            let _ = if loading { w.Stop() } else { w.Reload() };
+                        },
+                        None => self.show_tab(id),
+                    },
+                    Hit::Star => self.act(Action::BookmarkToggle),
+                    Hit::Video => self.act(Action::VideoOnly),
+                    Hit::Key => self.act(Action::PasswordFill),
+                    Hit::Ext => self.act(Action::Extensions),
+                    Hit::Pin(i) => {
+                        let Some(a) = self.pins.get(i).and_then(|p| self.added.iter().find(|a| a.id == p.0)) else { return };
+                        let (popup, options) = ext::pages(&a.dir);
+                        match popup.or(options) {
+                            Some(page) => self.open(format!("chrome-extension://{}/{page}", a.id), How::Tab),
+                            None => self.say(tr!("This extension has no page to open. It works automatically inside web pages", "この拡張機能に開く画面はありません。ページの中で自動的に働きます", "此扩展程序没有可打开的页面，会在网页中自动工作")),
+                        }
+                    }
+                    Hit::Downloads => self.act(Action::Downloads),
+                    Hit::Warn(id, go) => return self.answer(id, go),
+                    Hit::Books => self.act(Action::BookmarkBar),
+                    Hit::BookClose => self.act(Action::BookmarkTree),
+                    Hit::Book(i) => self.book_click(i, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here }),
+                    Hit::BookSearch => self.act(Action::Bookmarks),
+                    Hit::BookNew => self.book_cmd(MENU_FOLDER, vec![]),
+                    Hit::Profile => self.act(Action::Profiles),
+                    Hit::Menu => return self.show_menu(),
+                    Hit::Min | Hit::Max | Hit::Close => unsafe {
+                        if h == Hit::Close {
+                            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        } else {
+                            let max = IsZoomed(self.hwnd).as_bool();
+                            let _ = ShowWindow(self.hwnd, if h == Hit::Min { SW_MINIMIZE } else if max { SW_RESTORE } else { SW_MAXIMIZE });
+                        }
+                        return;
+                    },
+                }
+                self.focus_page();
+                self.redraw();
+            }
+            Ev::Mouse(x, y, left) => {
+                if left && self.pull_tab(x, y) {
+                    return self.redraw();
+                }
+                let h = self.hit(x, y);
+                if let (true, Hit::Tab(from), Hit::Tab(to) | Hit::TabX(to) | Hit::TabR(to)) = (left, self.press, h)
+                    && from != to
+                    && let Some(i) = self.tabs.iter().position(|t| t.id == from)
+                    && let Some(j) = self.tabs.iter().position(|t| t.id == to)
+                {
+                    let t = self.tabs.remove(i);
+                    self.tabs.insert(j, t);
+                    self.save = true;
+                    self.redraw();
+                }
+                let h = if left && matches!(self.press, Hit::Tab(_)) { self.press } else { h };
+                self.book_drag(x, y, left);
+                if let Some(d) = self.edge {
+                    if left {
+                        let (w, cw) = (self.client().w, self.font.cw);
+                        let max = (w - 40 * cw).max(BOOKS_MIN * cw);
+                        self.books_w = Some((w - x + d).clamp(BOOKS_MIN * cw, max) as f32 / cw as f32);
+                        self.arrange();
+                    } else {
+                        self.edge = None;
+                    }
+                    self.redraw();
+                }
+                if self.hot != h {
+                    self.set_hot(h);
+                    self.redraw();
+                }
+            }
+            Ev::MouseLeave => {
+                let mut p = POINT::default();
+                let h = unsafe {
+                    let _ = GetCursorPos(&mut p);
+                    let over = WindowFromPoint(p) == self.hwnd;
+                    let _ = ScreenToClient(self.hwnd, &mut p);
+                    if over { self.hit(p.x, p.y) } else { Hit::None }
+                };
+                if self.hot != h {
+                    self.set_hot(h);
+                    self.redraw();
+                }
+            }
+            Ev::RightUp(x, y) => self.book_menu(x, y),
+            Ev::BookCmd(c, path) => self.book_cmd(c, path),
+            Ev::OpenMark(u, how) => {
+                self.open(u, how);
+                self.focus_page();
+            }
+            Ev::MiddleUp(x, y) => {
+                if let Hit::Mark(i) = self.hit(x, y) {
+                    if self.store.bookmarks[i].children.is_none() {
+                        self.mark_click(i, How::Tab);
+                    }
+                    return;
+                }
+                if let Hit::Book(i) = self.hit(x, y) {
+                    if books::rows(&self.store.bookmarks).get(i).is_some_and(|r| r.item.children.is_none()) {
+                        self.book_click(i, How::Tab);
+                    }
+                    return;
+                }
+                if let Some(id) = self.tab_at(x, y) {
+                    self.close_tab(id);
+                }
+            }
+            Ev::Wheel(d) if matches!(self.hot, Hit::Book(_) | Hit::BookPane) => {
+                self.book_scroll = if d > 0 { self.book_scroll.saturating_sub(3) } else { self.book_scroll + 3 };
+                self.clamp_books();
+                self.redraw();
+            }
+            Ev::Wheel(d) => {
+                let max = self.tabs.len().saturating_sub(self.side_rows());
+                self.scroll = if d > 0 { self.scroll.saturating_sub(3) } else { (self.scroll + 3).min(max) };
+                self.redraw();
+            }
+            Ev::Tick => {
+                self.check_covered();
+                self.measure_ram();
+                self.manage_memory();
+                self.give_back();
+                if self.notice.as_ref().is_some_and(|n| n.1.elapsed() > Duration::from_secs(4)) {
+                    self.notice = None;
+                }
+                update::tick(self.cfg.general.auto_update, self.hwnd, WM_UPDATE);
+                if let Some(v) = update::news() {
+                    self.say(&trf!("Kanso {v} is installed. It starts the next time you open Kanso", "Kanso {v} を入れました。次に開いたときに変わります", "已安装 Kanso {v}，下次打开时生效"));
+                }
+                if !self.minimized && !self.covered {
+                    self.redraw();
+                }
+                if std::mem::take(&mut self.save) {
+                    self.save_session();
+                }
+            }
+            Ev::Cover => self.check_covered(),
+            Ev::LoadTick => self.give_back_loading(),
+            Ev::Say(s) => self.say(s),
+            Ev::Menu(p) => {
+                use menu::Pick;
+                match p {
+                    Pick::Act(a) => return self.act(a),
+                    Pick::Quit => unsafe {
+                        let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    },
+                    Pick::Print => {
+                        if let Some((_, wv)) = self.focused().live() {
+                            web::run_script(wv, "window.print()", |_| {});
+                        }
+                        self.focus_page();
+                    }
+                    Pick::Zoom(d) => {
+                        const STEPS: [f64; 16] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
+                        let now = self.focused().zoom;
+                        let next = if d < 0 { STEPS.iter().rev().find(|s| **s < now - 0.005) } else { STEPS.iter().find(|s| **s > now + 0.005) };
+                        if let (Some(z), Some((ctl, _))) = (next.copied(), self.focused().live()) {
+                            let ok = unsafe { ctl.SetZoomFactor(z) }.is_ok();
+                            let id = self.focus;
+                            if let Some(t) = self.tab_mut(id).filter(|_| ok) {
+                                t.zoom = z;
+                            }
+                            self.redraw();
+                        }
+                        menu::set_zoom(self.zoom_text());
+                    }
+                }
+            }
+            Ev::Setting(id, c) => self.change_setting(id, c),
+            Ev::SettingsClose => self.close_settings(),
+            Ev::Taskbar => {
+                self.marked = false;
+                self.mark_taskbar();
+            }
+            Ev::ExtFolder(p) => self.add_ext(&p, &format!("f{}", now())),
+            Ev::ExtAdded(dir, name, r) => {
+                self.job_busy = false;
+                match r {
+                    Ok(id) => {
+                        let had = self.added.iter().any(|a| a.id == id);
+                        if id != webstore::AD_BLOCK {
+                            self.say(&trf!("Added “{name}”. Reload open pages to use it", "「{name}」を追加しました。開いているページは再読み込みすると反映されます", "已添加“{name}”。重新加载已打开的页面后生效"));
+                        } else {
+                            self.store.set_ad_block(Some(now()));
+                            if !had {
+                                self.say(tr!("Ad blocker added. Reload open pages to use it", "広告ブロックを入れました。開いているページは再読み込みすると反映されます", "已启用广告拦截。重新加载已打开的页面后生效"));
+                            }
+                        }
+                        if webstore::is_ad_block(&id) && !had {
+                            let twins = self.added.iter().filter(|a| a.id != id && webstore::is_ad_block(&a.id));
+                            self.jobs.extend(twins.map(|a| Job::Remove(a.id.clone())));
+                        }
+                        let at = self.added.iter().position(|a| a.id == id).unwrap_or(self.added.len());
+                        let old: Vec<Added> = self.added.extract_if(.., |a| a.id == id).collect();
+                        for o in old.iter().filter(|o| o.dir != dir) {
+                            ext::delete_copy(&o.dir, &self.ext_root());
+                        }
+                        let pin = old.iter().any(|o| o.pin);
+                        self.added.insert(at.min(self.added.len()), Added { id, name, dir, pin });
+                        self.save_exts();
+                    }
+                    Err(e) => {
+                        if !self.added.iter().any(|a| a.dir == dir) {
+                            ext::delete_copy(&dir, &self.ext_root());
+                        }
+                        self.say(&trf!("Could not add “{name}”: {}", "「{name}」は追加できません: {}", "无法添加“{name}”：{}", e.trim()));
+                    }
+                }
+                self.run_jobs();
+            }
+            Ev::AdBlockReady(r) => {
+                self.fetching = false;
+                match r {
+                    Ok(f) => {
+                        self.jobs.push_back(Job::Add(f.dir, f.name));
+                        self.run_jobs();
+                    }
+                    Err(_) if self.added.iter().any(|a| a.id == webstore::AD_BLOCK) => {}
+                    Err(_) => self.say(tr!("Could not download the ad blocker. Kanso will try again at the next start", "広告ブロックを取り寄せられませんでした。次に起動したときに、もう一度試します", "无法获取广告拦截程序。下次启动时会再试")),
+                }
+            }
+            Ev::ExtRemoved(id, ok) => {
+                self.job_busy = false;
+                if ok {
+                    if webstore::is_ad_block(&id) && !self.added.iter().any(|a| a.id != id && webstore::is_ad_block(&a.id)) {
+                        self.store.set_ad_block(None);
+                        self.say(tr!("Ad blocker removed. Reload open pages to update them", "広告ブロックを外しました。開いているページは再読み込みすると反映されます", "已停用广告拦截。重新加载已打开的页面后生效"));
+                    }
+                    let root = self.ext_root();
+                    self.added.retain(|a| {
+                        if a.id == id {
+                            ext::delete_copy(&a.dir, &root);
+                        }
+                        a.id != id
+                    });
+                    self.save_exts();
+                } else {
+                    self.say(tr!("Could not remove the extension", "拡張機能を削除できませんでした", "无法删除扩展程序"));
+                }
+                self.run_jobs();
+            }
+            Ev::Import(p) => {
+                REPORT.set(Some(self.import(&p)));
+                self.redraw();
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_REPORT, WPARAM(0), LPARAM(0));
+                }
+            }
+            Ev::OpenExternal(u) => {
+                unsafe {
+                    if IsIconic(self.hwnd).as_bool() {
+                        let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
+                if !u.is_empty() {
+                    self.hide_palette();
+                    self.open(u, How::Tab);
+                }
+            }
+            Ev::Quit => {
+                if self.alone {
+                    self.save_session();
+                    if let Page::Live { ctl, .. } = std::mem::take(&mut self.helper) {
+                        unsafe {
+                            let _ = ctl.Close();
+                        }
+                    }
+                } else {
+                    self.closed.extend(self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| (t.url.clone(), t.title.clone())));
+                    let n = self.closed.len().saturating_sub(50);
+                    self.closed.drain(..n);
+                }
+                for t in &mut self.tabs {
+                    if let Some(p) = t.pending.take() {
+                        p.finish(None);
+                    }
+                    if let Page::Live { ctl, .. } = std::mem::take(&mut t.page) {
+                        unsafe {
+                            let _ = ctl.Close();
+                        }
+                    }
+                }
+                self.gone = true;
+            }
+        }
+    }
+
+    fn side_tab(&self, a: &Areas, x: i32, y: i32) -> Option<TabId> {
+        let s = a.side.filter(|s| s.contains(x, y))?;
+        let i = usize::try_from((y - s.y - self.side_pad()).div_euclid(self.font.lh)).ok()?;
+        if i >= self.side_rows() {
+            return None;
+        }
+        self.tabs.get(self.scroll + i).map(|t| t.id)
+    }
+
+    fn session(&self) -> Session {
+        let mut wp = self.fullscreen.unwrap_or_default();
+        if self.fullscreen.is_none() {
+            wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+            unsafe {
+                let _ = GetWindowPlacement(self.hwnd, &mut wp);
+            }
+        }
+        let r = wp.rcNormalPosition;
+        let mut layout = Some(self.layout.clone());
+        for t in self.tabs.iter().filter(|t| t.url.is_empty()) {
+            layout = layout.and_then(|l| l.without(t.id));
+        }
+        Session {
+            tabs: self
+                .tabs
+                .iter()
+                .filter(|t| !t.url.is_empty())
+                .map(|t| SavedTab { id: t.id, url: t.url.clone(), title: t.title.clone(), at: if t.at.0 == t.url { t.at.1 } else { 0 } })
+                .collect(),
+            layout,
+            focus: self.focus,
+            sidebar: Some(self.sidebar),
+            books: self.books,
+            marks: self.marks,
+            books_w: self.books_w,
+            window: Some([r.left, r.top, r.right - r.left, r.bottom - r.top]),
+            maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || wp.flags.contains(WPF_RESTORETOMAXIMIZED),
+            keep: self.keep.clone(),
+            more: vec![],
+        }
+    }
+
+    fn save_session(&mut self) {
+        let (me, s) = (self.hwnd.0 as isize, self.session());
+        match self.saved.iter_mut().find(|o| o.0 == me) {
+            Some(o) => o.1 = s,
+            None => self.saved.push((me, s)),
+        }
+        let mut list = self.saved.iter().map(|o| &o.1).filter(|s| !s.tabs.is_empty());
+        let mut all = list.next().unwrap_or(&self.saved[0].1).clone();
+        all.more = list.cloned().collect();
+        self.store.save_session(&all);
+    }
+}
+
+unsafe fn create_page(
+    env: &ICoreWebView2Environment, hwnd: HWND, profile: &str, done: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+) -> windows::core::Result<()> {
+    unsafe {
+        if profile.is_empty() {
+            return env.CreateCoreWebView2Controller(hwnd, done);
+        }
+        let env: ICoreWebView2Environment10 = env.cast()?;
+        let o = env.CreateCoreWebView2ControllerOptions()?;
+        o.SetProfileName(&HSTRING::from(profile))?;
+        env.CreateCoreWebView2ControllerWithOptions(hwnd, &o, done)
+    }
+}
+
+pub fn profile_color(p: &Profile) -> [u8; 3] {
+    const C: [[u8; 3]; 5] = [[0x4F, 0x7F, 0xA8], [0xB0, 0x5C, 0x7E], [0x5B, 0x8C, 0x5A], [0x8A, 0x68, 0xB0], [0xB0, 0x7A, 0x3A]];
+    match p.id.strip_prefix('p').and_then(|n| n.parse::<usize>().ok()) {
+        Some(n) => C[1 + (n + 3) % 4],
+        None => C[0],
+    }
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: i32, buf: *mut core::ffi::c_void, len: u32, need: *mut u32) -> i32;
+}
+
+fn private_from_list(pid: u32) -> Option<u64> {
+    const PROCESSES: i32 = 5;
+    const PRIVATE: usize = 8;
+    const PID: usize = 80;
+    let mut buf: Vec<u64> = vec![0; 1 << 17];
+    let ok = (0..4).any(|_| {
+        let mut need = 0;
+        let r = unsafe { NtQuerySystemInformation(PROCESSES, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut need) };
+        if r < 0 {
+            buf.resize((need as usize / 8 + (1 << 14)).max(buf.len()), 0);
+        }
+        r >= 0
+    });
+    let mut at = 0;
+    while ok && at + PID + 8 <= buf.len() * 8 {
+        let get = |o: usize| buf[(at + o) / 8];
+        if get(PID) == pid as u64 {
+            return Some(get(PRIVATE)).filter(|n| *n > 0);
+        }
+        match get(0) as u32 {
+            0 => break,
+            next => at += next as usize,
+        }
+    }
+    None
+}
+
+fn release_unused(pid: u32) -> bool {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, pid) else { return false };
+        let ok = K32EmptyWorkingSet(h).as_bool();
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+
+fn place_ime(hwnd: HWND) {
+    use windows::Win32::UI::Input::Ime::*;
+    let at = with(hwnd, |a| {
+        let r = a.bar_rects(a.areas().strip).address;
+        POINT { x: r.x + a.font.cw * 3 / 2, y: r.y + (r.h - a.font.th) / 2 }
+    });
+    let Some(p) = at else { return };
+    unsafe {
+        let c = ImmGetContext(hwnd);
+        let f = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: p, rcArea: RECT::default() };
+        let _ = ImmSetCompositionWindow(c, &f);
+        let _ = ImmReleaseContext(hwnd, c);
+    }
+}
+
+fn in_use() -> bool {
+    let mut b = [0u16; 32];
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut b) }.max(0) as usize;
+    String::from_utf16_lossy(&b[..n]).starts_with("KansoMain") && idle_ms() < GIVE_IDLE
+}
+
+fn idle_ms() -> u32 {
+    let mut i = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if GetLastInputInfo(&mut i).as_bool() { windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) } else { 0 }
+    }
+}
+
+fn private_bytes(pid: u32) -> Option<u64> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut m = PROCESS_MEMORY_COUNTERS_EX2 { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32, ..Default::default() };
+        let r = if K32GetProcessMemoryInfo(h, &mut m as *mut _ as *mut _, m.cb).as_bool() && m.PrivateWorkingSetSize > 0 {
+            Some(m.PrivateWorkingSetSize as u64)
+        } else if let Some(n) = private_from_list(pid) {
+            Some(n)
+        } else {
+            let mut m = PROCESS_MEMORY_COUNTERS::default();
+            K32GetProcessMemoryInfo(h, &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32)
+                .as_bool()
+                .then_some(m.WorkingSetSize as u64)
+        };
+        let _ = CloseHandle(h);
+        r
+    }
+}
+
+fn copy(hwnd: HWND, s: &str) -> bool {
+    let w = wide(s);
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return false;
+        }
+        let ok = (|| {
+            EmptyClipboard().ok()?;
+            let h = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2).ok()?;
+            let p = GlobalLock(h) as *mut u16;
+            if p.is_null() {
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+            let _ = GlobalUnlock(h);
+            SetClipboardData(13 , Some(HANDLE(h.0))).ok()
+        })()
+        .is_some();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+fn list_font(t: &crate::store::Theme, dpi: u32) -> Font {
+    let base = Font::new(t, dpi);
+    let mut t = t.clone();
+    t.font_size *= 1.3;
+    let mut f = Font::new(&t, dpi);
+    (f.cw, f.lh) = (base.cw, base.lh.max(f.th + 2));
+    f
+}
+
+fn show_in_folder(path: &str) {
+    let w = wide(&format!("/select,\"{path}\""));
+    unsafe {
+        ShellExecuteW(None, w!("open"), w!("explorer.exe"), PCWSTR(w.as_ptr()), None, SW_SHOWNORMAL);
+    }
+}
+
+fn shell_open(s: &str) {
+    let w = wide(s);
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(w.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
+}
+
+pub fn paint_palette(hwnd: HWND) {
+    let done = with(owner(hwnd), |a| a.pal.draw(&a.pal_font, a.colors)).is_some();
+    if !done {
+        repaint_later(hwnd);
+    }
+}
+
+fn repaint_later(hwnd: HWND) {
+    unsafe {
+        let _ = ValidateRect(Some(hwnd), None);
+        let _ = PostMessageW(Some(hwnd), WM_APP + 2, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn how(mods: u8) -> How {
+    if mods & crate::keys::ALT != 0 {
+        How::Split
+    } else if mods & crate::keys::CTRL != 0 {
+        How::Tab
+    } else {
+        How::Here
+    }
+}
+
+pub fn edit_key(mods: u8, vk: u16) -> Option<Action> {
+    let edit = mods == crate::keys::CTRL && matches!(vk as u8, b'A' | b'C' | b'V' | b'X' | b'Z');
+    let arrow = (0x21..=0x2E).contains(&vk);
+    if edit || arrow {
+        return None;
+    }
+    KEYS.with_borrow(|k| k.get((mods, vk)))
+}
+
+pub fn palette_key(hwnd: HWND, mods: u8, vk: u16) -> bool {
+    let post = |e| post_from(hwnd, e);
+    match edit_key(mods, vk) {
+        Some(Action::Palette) => post(Ev::PaletteClose),
+        Some(a) => post(Ev::Act(a)),
+        None => return false,
+    }
+    true
+}
+
+fn hidden_taskbar(r: &RECT) -> [bool; 4] {
+    use windows::Win32::UI::Shell::*;
+    let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        if SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 & ABS_AUTOHIDE == 0 {
+            return [false; 4];
+        }
+        let _ = GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let mut on: [bool; 4] = std::array::from_fn(|edge| {
+            d.uEdge = edge as u32;
+            d.rc = mi.rcMonitor;
+            SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut d) != 0
+        });
+        if on == [false; 4] {
+            on[3] = true;
+        }
+        on
+    }
+}
+
+fn paint_edges(hwnd: HWND) {
+    unsafe {
+        let (mut w, mut c, mut at) = (RECT::default(), RECT::default(), POINT::default());
+        let _ = GetWindowRect(hwnd, &mut w);
+        let _ = GetClientRect(hwnd, &mut c);
+        let _ = ClientToScreen(hwnd, &mut at);
+        let (x, y) = (at.x - w.left, at.y - w.top);
+        let dc = GetWindowDC(Some(hwnd));
+        let brush = CreateSolidBrush(BG.get());
+        ExcludeClipRect(dc, x, y, x + c.right, y + c.bottom);
+        FillRect(dc, &RECT { left: 0, top: 0, right: w.right - w.left, bottom: w.bottom - w.top }, brush);
+        let _ = DeleteObject(brush.into());
+        ReleaseDC(Some(hwnd), dc);
+    }
+}
+
+fn alt_down() -> bool {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x12) < 0 }
+}
+
+fn title_hit(hwnd: HWND, lp: LPARAM) -> Option<u32> {
+    let mut p = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut p);
+        let framed = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+        if framed && !IsZoomed(hwnd).as_bool() && p.y < GetDpiForWindow(hwnd) as i32 / 19 {
+            return Some(HTTOP);
+        }
+    }
+    with(hwnd, |a| match a.hit(p.x, p.y) {
+        Hit::Min => Some(HTMINBUTTON),
+        Hit::Max => Some(HTMAXBUTTON),
+        Hit::Close => Some(HTCLOSE),
+        Hit::None if a.areas().strip.contains(p.x, p.y) => Some(HTCAPTION),
+        _ => None,
+    })?
+}
+
+unsafe fn is_covered(hwnd: HWND) -> bool {
+    unsafe {
+        let frame = |h: HWND| {
+            let mut r = RECT::default();
+            let p = &mut r as *mut RECT as *mut _;
+            DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, p, size_of::<RECT>() as u32).ok().map(|_| r)
+        };
+        let Some(me) = frame(hwnd) else { return false };
+        let mut h = hwnd;
+        while let Ok(up) = GetWindow(h, GW_HWNDPREV) {
+            h = up;
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let glass = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOREDIRECTIONBITMAP.0;
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || ex & glass != 0 {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4);
+            if cloaked == 0
+                && let Some(r) = frame(h)
+                && r.left <= me.left
+                && r.top <= me.top
+                && r.right >= me.right
+                && r.bottom >= me.bottom
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn confirm_store(hwnd: HWND, r: Result<webstore::Fetched, String>) {
+    let post = |e| post_to(hwnd, e);
+    let f = match r {
+        Ok(f) => f,
+        Err(e) => return post(Ev::StoreDone(None, trf!("Could not add: {e}", "追加できません: {e}", "无法添加：{e}"))),
+    };
+    let can = if f.can.is_empty() { tr!("- Uses no special permissions", "・特別な許可は使いません", "・不使用特殊权限").into() } else { trf!("- {}", "・{}", "・{}", f.can.join(tr!("\n- ", "\n・", "\n・"))) };
+    let s = wide(&trf!("Add “{}”?\n\nThis extension can:\n{can}", "「{}」を追加しますか？\n\nこの拡張機能ができること:\n{can}", "要添加“{}”吗？\n\n此扩展程序可以：\n{can}", f.name));
+    let yes = unsafe { MessageBoxW(Some(hwnd), PCWSTR(s.as_ptr()), w!("Kanso"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) } == IDYES;
+    if yes {
+        post(Ev::StoreDone(Some((f.dir, f.name.clone())), trf!("Adding “{}”", "「{}」を追加しています", "正在添加“{}”", f.name)));
+    } else {
+        if let Some(root) = f.dir.parent() {
+            ext::delete_copy(&f.dir, root);
+        }
+        post(Ev::StoreDone(None, tr!("Not added", "追加をやめました", "已取消添加").into()));
+    }
+}
+
+unsafe fn add_links(menu: HMENU, list: Vec<MenuLink>, urls: &mut Vec<String>, bitmaps: &mut Vec<HBITMAP>) {
+    for l in list {
+        let mut name: String = l.name.chars().take(50).collect();
+        if l.name.chars().count() > 50 {
+            name.push('…');
+        }
+        let w = wide(&name.replace('&', "&&"));
+        unsafe {
+            match l.to {
+                Target::Page(u) => {
+                    let id = MENU_LINKS + urls.len() as u32;
+                    urls.push(u);
+                    let _ = AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(w.as_ptr()));
+                    if let Some(b) = l.icon {
+                        let i = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: b, ..Default::default() };
+                        let _ = SetMenuItemInfoW(menu, id, false, &i);
+                        bitmaps.push(b);
+                    }
+                }
+                Target::Folder(c) => {
+                    let Ok(sub) = CreatePopupMenu() else { continue };
+                    if c.is_empty() {
+                        let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &HSTRING::from(tr!("(empty)", "（空）", "（空）")));
+                    }
+                    add_links(sub, c, urls, bitmaps);
+                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(w.as_ptr()));
+                }
+            }
+        }
+    }
+}
+
+fn show_menu(hwnd: HWND, m: Menu) {
+    let post = |e| post_to(hwnd, e);
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (id, name) in &m.items {
+            let w = wide(name);
+            let _ = AppendMenuW(menu, if *id == 0 { MF_SEPARATOR } else { MF_STRING }, *id as usize, PCWSTR(w.as_ptr()));
+        }
+        let mut urls = vec![];
+        let mut bitmaps = vec![];
+        add_links(menu, m.links, &mut urls, &mut bitmaps);
+        let mut p = m.at;
+        let _ = ClientToScreen(hwnd, &mut p);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hwnd, None).0 as u32;
+        let _ = DestroyMenu(menu);
+        for b in bitmaps {
+            let _ = DeleteObject(b.into());
+        }
+        if cmd >= MENU_LINKS {
+            if let Some(u) = urls.into_iter().nth((cmd - MENU_LINKS) as usize) {
+                post(Ev::OpenMark(u, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here }));
+            }
+            return;
+        }
+        if cmd == MENU_DELETE
+            && let Some(s) = &m.confirm
+        {
+            let s = wide(s);
+            if MessageBoxW(Some(hwnd), PCWSTR(s.as_ptr()), w!("Kanso"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+                return;
+            }
+        }
+        if cmd != 0 {
+            post(Ev::BookCmd(cmd, m.path));
+        }
+    }
+}
+
+fn pick_folder(hwnd: HWND) -> Option<PathBuf> {
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+        let _ = d.SetTitle(&HSTRING::from(tr!("Choose the extension folder (the one that contains manifest.json)", "拡張機能のフォルダーを選ぶ（manifest.json が入っているフォルダー）", "选择扩展程序文件夹（包含 manifest.json 的文件夹）")));
+        d.Show(Some(hwnd)).ok()?;
+        let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
+fn pick_file(hwnd: HWND) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let filter = wide(tr!("Exported files (*.csv, *.html)\0*.csv;*.html;*.htm\0All files\0*.*\0", "書き出したファイル (*.csv, *.html)\0*.csv;*.html;*.htm\0すべてのファイル\0*.*\0", "导出的文件 (*.csv, *.html)\0*.csv;*.html;*.htm\0所有文件\0*.*\0"));
+    let title = wide(tr!("Choose the file to import (CSV for passwords, HTML for bookmarks)", "取り込むファイルを選ぶ（パスワードは CSV、ブックマークは HTML）", "选择要导入的文件（密码为 CSV，书签为 HTML）"));
+    let mut o = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrTitle: PCWSTR(title.as_ptr()),
+        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_DONTADDTORECENT | OFN_EXPLORER,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut o) }.as_bool() {
+        return None;
+    }
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+}
+
+unsafe fn track_leave(hwnd: HWND, nc: bool) {
+    let mut t = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: if nc { TME_LEAVE | TME_NONCLIENT } else { TME_LEAVE },
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut t);
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let post = |e| post_to(hwnd, e);
+    unsafe {
+        match msg {
+            _ if msg == BUTTON_READY.get() => {
+                post(Ev::Taskbar);
+                return LRESULT(0);
+            }
+            WM_QUEUE => {
+                drain();
+                return LRESULT(0);
+            }
+            m if m == WM_APP + 2 => {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                return LRESULT(0);
+            }
+            WM_PICK if wp.0 == 1 => {
+                if let Some(p) = pick_folder(hwnd) {
+                    post(Ev::ExtFolder(p));
+                }
+                return LRESULT(0);
+            }
+            WM_PICK => {
+                if let Some(p) = pick_file(hwnd) {
+                    post(Ev::Import(p));
+                }
+                return LRESULT(0);
+            }
+            WM_MENU => {
+                if let Some(m) = MENU.take() {
+                    show_menu(hwnd, m);
+                }
+                return LRESULT(0);
+            }
+            WM_PROBE => {
+                for (w, u, r) in secure::DONE.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default() {
+                    post(Ev::Probed(w, u, r));
+                }
+                return LRESULT(0);
+            }
+            WM_UPDATE => {
+                post_to(hwnd, Ev::Tick);
+                return LRESULT(0);
+            }
+            WM_ICON => {
+                post(Ev::IconsReady);
+                return LRESULT(0);
+            }
+            WM_STORE => {
+                if let Some(r) = webstore::DONE.lock().ok().and_then(|mut d| d.take()) {
+                    confirm_store(hwnd, r);
+                }
+                return LRESULT(0);
+            }
+            WM_AD_BLOCK => {
+                if let Some(r) = webstore::DONE.lock().ok().and_then(|mut d| d.take()) {
+                    post(Ev::AdBlockReady(r));
+                }
+                return LRESULT(0);
+            }
+            WM_REPORT => {
+                if let Some(s) = REPORT.take() {
+                    let s = wide(&s);
+                    MessageBoxW(Some(hwnd), PCWSTR(s.as_ptr()), w!("Kanso"), MB_OK | MB_ICONINFORMATION);
+                }
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                let done = with(hwnd, |a| a.draw()).is_some();
+                if !done {
+                    repaint_later(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_SIZE => post(Ev::Resized),
+            WM_MOVE | WM_MOVING => {
+                post(Ev::Moved);
+                if msg == WM_MOVING && DRAG.get() == hwnd {
+                    post(Ev::Dragged);
+                }
+            }
+            WM_DRAG => {
+                if button() {
+                    let p = cursor();
+                    let began = Instant::now();
+                    DRAG.set(hwnd);
+                    DefWindowProcW(hwnd, WM_SYSCOMMAND, WPARAM((SC_MOVE | HTCAPTION) as usize), LPARAM(((p.y as isize) << 16) | (p.x as u16 as isize)));
+                    if began.elapsed() < Duration::from_millis(100) && button() && IsWindowVisible(hwnd).as_bool() {
+                        follow(hwnd);
+                    }
+                    DRAG.set(NO_WINDOW);
+                }
+                if with(hwnd, |a| a.save = true).is_none() {
+                    let _ = DestroyWindow(hwnd);
+                    post_to(DOCKED.replace(NO_WINDOW), Ev::Grip);
+                } else {
+                    post(Ev::Activated(true));
+                }
+                return LRESULT(0);
+            }
+            WM_ACTIVATE => {
+                post(Ev::Activated((wp.0 & 0xFFFF) as u32 != WA_INACTIVE));
+                return LRESULT(0);
+            }
+            WM_CTLCOLOREDIT => return crate::address::paint_edit(HDC(wp.0 as *mut _)),
+            WM_SETFOCUS => post(Ev::Activated(true)),
+            WM_TIMER if wp.0 == FOCUS_TIMER => post(Ev::Activated(true)),
+            WM_TIMER if wp.0 == COVER_TIMER => post(Ev::Cover),
+            WM_TIMER if wp.0 == LOAD_TIMER => post(Ev::LoadTick),
+            WM_TIMER => post(Ev::Tick),
+            WM_DPICHANGED => {
+                let r = &*(lp.0 as *const RECT);
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                post(Ev::Dpi((wp.0 & 0xFFFF) as u32));
+                return LRESULT(0);
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                if let Some(a) = KEYS.with_borrow(|k| k.get((web::mods(), wp.0 as u16))) {
+                    post(Ev::Act(a));
+                    return LRESULT(0);
+                }
+                if wp.0 == 0x0D && web::mods() == crate::keys::CTRL {
+                    post(Ev::CtrlEnter);
+                    return LRESULT(0);
+                }
+                if wp.0 == 0x0D && web::mods() == 0 {
+                    post(Ev::Enter);
+                    return LRESULT(0);
+                }
+            }
+            WM_IME_STARTCOMPOSITION => place_ime(hwnd),
+            WM_CHAR if wp.0 >= 0x20 && wp.0 != 0x7F => {
+                post(Ev::Typed(wp.0 as u16));
+                return LRESULT(0);
+            }
+            WM_SYSCHAR if wp.0 != 0x20 => return LRESULT(0),
+            WM_SYSCOMMAND if (wp.0 & 0xFFF0) as u32 == SC_KEYMENU && lp.0 != 0x20 => return LRESULT(0),
+            WM_NCPAINT | WM_NCACTIVATE if IsZoomed(hwnd).as_bool() => {
+                let r = DefWindowProcW(hwnd, msg, wp, lp);
+                paint_edges(hwnd);
+                return r;
+            }
+            WM_NCCALCSIZE if wp.0 != 0 => {
+                let r = &raw mut (*(lp.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+                let top = (*r).top;
+                DefWindowProcW(hwnd, msg, wp, lp);
+                (*r).top = top;
+                if IsZoomed(hwnd).as_bool() {
+                    let d = GetDpiForWindow(hwnd);
+                    (*r).top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d);
+                    let [left, top, right, bottom] = hidden_taskbar(&*r).map(|on| if on { 2 } else { 0 });
+                    (*r).left += left;
+                    (*r).top += top;
+                    (*r).right -= right;
+                    (*r).bottom -= bottom;
+                }
+                return LRESULT(0);
+            }
+            WM_SETTINGCHANGE if wp.0 as u32 == SPI_SETWORKAREA.0 && IsZoomed(hwnd).as_bool() => {
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            WM_NCHITTEST => {
+                let r = DefWindowProcW(hwnd, msg, wp, lp);
+                if r.0 == HTCLIENT as isize
+                    && let Some(h) = title_hit(hwnd, lp)
+                {
+                    return LRESULT(h as isize);
+                }
+                return r;
+            }
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP => {
+                let mut p = POINT { x, y };
+                let _ = ScreenToClient(hwnd, &mut p);
+                let button = matches!(wp.0 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE);
+                match msg {
+                    WM_NCMOUSEMOVE => {
+                        track_leave(hwnd, true);
+                        post(Ev::Mouse(p.x, p.y, false));
+                    }
+                    WM_NCLBUTTONUP if button => {
+                        post(Ev::Release(p.x, p.y));
+                        return LRESULT(0);
+                    }
+                    _ if button => {
+                        post(Ev::Click(p.x, p.y));
+                        return LRESULT(0);
+                    }
+                    _ => {}
+                }
+            }
+            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                let _ = ScreenToClient(hwnd, &mut p);
+                let edge = with(hwnd, |a| a.hit(p.x, p.y) == Hit::BookEdge).unwrap_or(false);
+                if edge && let Ok(c) = LoadCursorW(None, IDC_SIZEWE) {
+                    SetCursor(Some(c));
+                    return LRESULT(1);
+                }
+            }
+            WM_MOUSEMOVE => {
+                track_leave(hwnd, false);
+                post(Ev::Mouse(x, y, wp.0 & 1 != 0));
+            }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => post(Ev::MouseLeave),
+            WM_LBUTTONDOWN => post(if alt_down() { Ev::AltClick(x, y) } else { Ev::Click(x, y) }),
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                post(Ev::Release(x, y));
+            }
+            WM_MBUTTONUP => post(Ev::MiddleUp(x, y)),
+            WM_RBUTTONUP => post(Ev::RightUp(x, y)),
+            WM_MOUSEWHEEL => post(Ev::Wheel((wp.0 >> 16) as i16 as i32)),
+            WM_COPYDATA => {
+                let cd = &*(lp.0 as *const COPYDATASTRUCT);
+                if cd.dwData == 0x4B41 && cd.cbData < 65536 {
+                    let mut s = String::new();
+                    if cd.cbData >= 2 && !cd.lpData.is_null() {
+                        let b = std::slice::from_raw_parts(cd.lpData as *const u8, cd.cbData as usize);
+                        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                        s = search::as_url(&String::from_utf16_lossy(&u)).unwrap_or_default();
+                    }
+                    post(Ev::OpenExternal(s));
+                    return LRESULT(1);
+                }
+            }
+            WM_CLOSE => {
+                post(Ev::Quit);
+                return LRESULT(0);
+            }
+            WM_ENDSESSION if wp.0 != 0 => {
+                with(hwnd, |a| a.save_session());
+                return LRESULT(0);
+            }
+            WM_DESTROY => {
+                taskbar::release(hwnd);
+                WINDOWS.set(WINDOWS.get().saturating_sub(1));
+                if WINDOWS.get() == 0 {
+                    PostQuitMessage(0);
+                }
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_ways_of_counting_memory_agree() {
+        let pid = std::process::id();
+        let near = || {
+            let (a, b) = (private_bytes(pid).unwrap() as f64, private_from_list(pid).unwrap() as f64);
+            std::thread::sleep(Duration::from_millis(5));
+            (a - b).abs() < a * 0.25 + 2e6
+        };
+        assert!((0..50).any(|_| near()));
+        assert!(private_from_list(u32::MAX).is_none());
+    }
+}

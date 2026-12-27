@@ -1,0 +1,323 @@
+# Kanso
+
+A simple, keyboard-friendly browser for Windows. Pages are drawn by WebView2 (Chromium); everything else is written in Rust and Win32. The window is available in English, Japanese and Simplified Chinese.
+
+![Kanso](docs/screenshot.png)
+
+> This is an early version (v0.2) made by one person. Keep a browser you trust for important things.
+
+- Program: `kanso.exe` (a single file)
+- Settings, bookmarks, history and last tabs: `%APPDATA%\kanso`
+- Cookies and cache: `%LOCALAPPDATA%\kanso`
+
+## Install
+
+1. Download `kanso.exe` from the [latest release](https://github.com/cklnwb/kanso/releases/latest) and put it in any folder you can write to
+2. Double-click it. It is tested on Windows 11 (64-bit)
+
+The program has no code-signing certificate, so Windows may say "Windows protected your PC" the first time.
+
+Kanso needs Microsoft WebView2. Windows 11 includes it. If it is missing, for example on Windows 10, it has to be installed separately even if you have Edge. Kanso shows a link to it, or get it from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/) and press `Ctrl+R`.
+
+## First start
+
+The first start asks for the language, theme, search engine, address bar position, bookmarks toolbar, what opens at startup, the profile picker and the ad blocker. Press `Esc` to start without changing anything.
+
+You can change all of it later in Settings. To see the setup again, press Show under Settings > Other, close all Kanso windows and start again.
+
+## Before you use it
+
+- **Updates**: new versions of Kanso install themselves (see Updates). Microsoft updates WebView2
+- **Passwords**: importing and saving passwords is experimental and has not been reviewed by a security expert
+- **Memory figure**: the number at the top right counts what is in RAM now. It gets smaller when unused memory is handed to Windows, and does not include that part
+- **Ad blocker**: on the first start, Kanso downloads uBlock Origin Lite from the Chrome Web Store unless you choose not to
+
+## Updates
+
+Kanso looks for a new version on GitHub shortly after it starts and every 6 hours after that. If there is one, it downloads it and replaces `kanso.exe`. The new version is used the next time you open Kanso; it never closes while you are using it.
+
+- To turn this off, use Settings > Other > Update automatically. Check on the same page looks right away
+- Only versions that are newer and signed by the author are installed. No information about you is sent
+- The previous version stays in the same folder as `kanso-before-update.exe`. If a new version causes trouble, turn automatic updates off and use that file
+- Updates cannot be installed if `kanso.exe` is in a folder you cannot write to, such as `Program Files`
+
+## The window
+
+From the left, the top row has back and forward (only when they can be used), the tabs, a "+" button, the address bar and the buttons. The number next to the address bar is the RAM used by all of Kanso. The "…" button opens the menu.
+
+- To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The bookmarks toolbar can be shown with either layout
+- After opening a new tab, just type to search or enter a URL
+- Drag tabs to reorder them. Close them with the "×", a middle click or `Alt`+click
+- Drag a tab out of the row to give it its own window, or drop it on the tabs of another window of the same profile. The page is not reloaded, so videos and unfinished text carry on
+- Closing one of several windows closes its tabs. `Ctrl+Shift+T` in another window brings them back
+- `F11` full screen also hides the tabs and the address bar
+
+## Default browser
+
+Press Choose under Settings > Startup and search > Default browser. Windows opens its own settings; choose Kanso there. Windows does not let programs change this by themselves. After that, links from other programs open in the Kanso window that is already open, or in the profile picker if none is.
+
+If you delete Kanso, choose another default browser first.
+
+## Unencrypted sites
+
+For an `http://` address, Kanso first tries the same site over `https://`. If that does not work, it shows a warning before opening the page.
+
+- `Enter` or Back returns to the previous page. `Ctrl+Enter` or Open anyway continues
+- A site you have opened is not warned about again until Kanso closes. An open lock stays in the address bar
+- Your own computer and devices on your network, such as a router, are not warned about
+- To turn the warning off, use Settings > Privacy and history
+
+## Palette
+
+Open it with `Ctrl+K` and type to narrow the list. Start with a symbol to search only one kind.
+
+| Symbol | Searches |
+|---|---|
+| `>` | Commands |
+| `@` | Tabs |
+| `*` | Bookmarks |
+| `!` | History |
+| `#` | Links, buttons and fields on the page |
+
+`Enter` opens, `Ctrl+Enter` opens in a new tab, `Alt+Enter` opens in a split on the right, and `Ctrl+Delete` removes the selected tab, bookmark or history entry.
+
+## Profiles
+
+Switch with `Ctrl+Shift+M` or the round button at the top right. There is one profile, "1", at first. Create "2" from the list, or type another name before creating it.
+
+- Sign-ins, history, bookmarks and last tabs are separate for each profile
+- Each profile has its own window, and they can be open at the same time
+- `config.toml` is shared
+- At startup, Kanso asks which profile to open. Click one, or use the number keys, or the arrow keys and `Enter`. `kanso.exe --profile p1` opens a profile directly (the ids are in `%APPDATA%\kanso\profiles.json`)
+- With two or more profiles, each has its own taskbar icon with a colored number
+- To skip the picker, clear the checkbox at the bottom of it. To bring it back, use Settings > Startup and search > Choose a profile at every startup
+
+## Memory
+
+The number at the top right covers all open profiles.
+
+- About 8 seconds after a page loads, Kanso asks it to clean up data it no longer needs (later if something is playing)
+- Hidden tabs, and windows that are minimized or completely covered, are suspended after 30 seconds
+- Above 100 MB in total, memory that has not been used for a while is handed back to Windows while you are not using Kanso. Windows compresses it or writes it to disk, and brings it back when needed, which can cause a short wait
+- Above 300 MB, counted before handing memory back, hidden tabs are unloaded, oldest first, until the total fits. They reload when you view them again
+- Hidden tabs are unloaded after 15 minutes in any case
+- Tabs that are playing, loading or downloading, and sites listed under `keep`, are left alone. Pages with unfinished text are not unloaded, but text inside embedded frames cannot be detected
+- An unloaded tab returns to where you were reading, but loses its back history. The position can be off on pages where only a part scrolls or whose content changes
+- Just after loading, while in use, or on heavy pages, Kanso uses more than 100 MB
+
+The amounts and times can be changed under Settings > Memory.
+
+## YouTube video-only view
+
+On a YouTube video, a play mark appears to the left of the star in the address bar. Press it, or `Ctrl+Shift+Y`, to switch to a light view with only the video, from where you were. Press it again to go back.
+
+- Recommendations, comments and the description are not shown. Age-restricted videos and videos that do not allow embedding cannot be played this way
+- Switching clears the tab's back history
+- History, bookmarks and Copy URL use the normal address of the video
+
+## Settings
+
+Open with `Ctrl+,` or from the "…" menu. Changes apply and are saved at once.
+
+- Type in the box at the top left to find a setting
+- `↑` `↓` move between items, `←` `→` change a value, `Enter` presses a button, `Tab` goes to the next section and `Esc` closes
+- Values are also written to `config.toml`; other lines and comments in it are kept. Things that are not in the window, such as shortcuts, are set in that file
+
+### Language
+
+English, 日本語 or 简体中文, under Settings > Appearance. At first Kanso follows the language of Windows.
+
+### Themes
+
+Choose Ink, Indigo, Forest, Sakura or White under Settings > Appearance.
+
+- Add a theme makes your own from a background, a text and an accent color. You can change or delete it later. Your themes are kept in `%APPDATA%\kanso\themes.json`
+- The theme is saved per profile, so each profile can have its own color
+- With a light theme, sites are told that you prefer light colors. Whether they change is up to the site
+
+### Font
+
+Font under Settings > Appearance opens a list. `↑` `↓` show each font right away, `Enter` keeps it and `Esc` goes back. Only the Kanso window changes, not the pages.
+
+### Interface size
+
+Large, Medium or Small under Settings > Appearance. It changes the tabs, buttons, menus and the Settings window. Text size can be changed separately.
+
+### Search engine
+
+Google, Yahoo! JAPAN, Bing, DuckDuckGo, Brave Search or Startpage. To use another one, write its address in `config.toml` as `search`, with `%s` where the words go, and reopen Kanso.
+
+### Startup
+
+The start page, the last tabs and the start page, or only the last tabs. Saved per profile.
+
+## Downloads
+
+The down arrow or `Ctrl+J` opens the list. `Enter` opens a file, `Ctrl+Enter` shows it in its folder, and `Ctrl+Delete` removes it from the list without deleting the file.
+
+## Extensions
+
+Open with the puzzle button or `Ctrl+Shift+E`. Find extensions in the Chrome Web Store and press Add to Kanso on their page. Extensions already in your Chrome or Edge are listed too and can be copied. `Ctrl+Delete` removes one.
+
+- Pinned extensions appear next to the puzzle button. Right-click an icon to unpin it
+- Extensions are added per profile
+- Extension pages open in a tab. Buttons that act on "the current page" may not work
+- They are not updated automatically. To update one, press Add to Kanso on its store page again
+- Side panels, and extensions that need another program, do not work
+
+### Ad blocker
+
+Kanso adds uBlock Origin Lite from the Chrome Web Store on the first start. It makes pages with many ads lighter.
+
+- Turn it on or off under Settings > Extensions
+- It is renewed at startup about every two weeks
+- It is added per profile, and not to profiles where you have added another ad blocker
+- If a page looks wrong, turn it off and try again
+
+## Bookmarks
+
+`Ctrl+Shift+B` or the star button shows or hides the toolbar below the address bar.
+
+- Click to open, or `Ctrl`+click or middle-click to open in a new tab
+- Folders open below the toolbar. What does not fit is under "»" at the right end
+- Drag to reorder. Drop on the middle of a folder to put a bookmark in it
+- Right-click to rename, delete or create a folder
+
+`Ctrl+Shift+O` opens a list on the right for organizing many at once.
+
+- Drag its edge to change the width
+- Drag from an empty place to select several, then drag them together or right-click to delete them or put them in a new folder
+- Deleting a folder deletes what is in it
+- Site icons are fetched directly from each site when the list is first opened, then kept
+
+## Importing passwords and bookmarks
+
+Saving passwords is experimental.
+
+1. Export from your other browser: passwords as CSV, bookmarks as HTML
+2. Press Choose file under Settings > Privacy and history > Import passwords and bookmarks
+3. Delete the password CSV afterwards, because anyone can read it
+
+On a sign-in page, press `Ctrl+Shift+L` or the key in the address bar to fill in the password. Kanso never fills in or submits by itself.
+
+- They are imported into the current profile only, into `passwords.dat`, encrypted so that only the same Windows user on the same PC can read it
+- A password is only offered when the site address matches exactly, except for `www.`
+- Sign-in forms inside embedded frames cannot be filled in
+- Cookies and history cannot be imported
+
+## Shortcuts
+
+To change one, write `name = "key"` under `[keys]` in `config.toml`.
+
+| Action | Key | Name |
+|---|---|---|
+| Open the palette | `Ctrl+K` | `palette` |
+| Choose a command | `Ctrl+Shift+P` | `commands` |
+| Open a URL or search | `Ctrl+L` | `open` |
+| Choose a link on the page | `Ctrl+G` | `links` |
+| Open a new tab | `Ctrl+T` | `tab_new` |
+| Import passwords and bookmarks | None | `import` |
+| Open settings | `Ctrl+,` | `settings` |
+| Change theme (colors) | None | `themes` |
+| Change font | None | `fonts` |
+| Move the address bar beside or below the tabs | None | `two_rows` |
+| Choose the search engine | None | `search_engine` |
+| Show the first-run setup at the next start | None | `setup` |
+| Choose what opens at startup | None | `startup` |
+| Open or add extensions | `Ctrl+Shift+E` | `extensions` |
+| Turn the ad blocker on or off | None | `ad_block` |
+| Close tab | `Ctrl+W` | `tab_close` |
+| Reopen closed tab | `Ctrl+Shift+T` | `tab_reopen` |
+| Next tab | `Ctrl+Tab` | `tab_next` |
+| Previous tab | `Ctrl+Shift+Tab` | `tab_prev` |
+| Search tabs | `Ctrl+Shift+A` | `tabs` |
+| Keep this site in memory, or stop keeping it | None | `tab_keep` |
+| Go to tab 1 | `Ctrl+1` | `tab_1` |
+| Go to tab 2 | `Ctrl+2` | `tab_2` |
+| Go to tab 3 | `Ctrl+3` | `tab_3` |
+| Go to tab 4 | `Ctrl+4` | `tab_4` |
+| Go to tab 5 | `Ctrl+5` | `tab_5` |
+| Go to tab 6 | `Ctrl+6` | `tab_6` |
+| Go to tab 7 | `Ctrl+7` | `tab_7` |
+| Go to tab 8 | `Ctrl+8` | `tab_8` |
+| Go to the last tab | `Ctrl+9` | `tab_9` |
+| Split right | `Ctrl+\` | `split_right` |
+| Split down | `Ctrl+Shift+\` | `split_down` |
+| Close pane (keep the tab) | `Ctrl+Shift+W` | `pane_close` |
+| Go to the pane on the left | `Alt+H` | `focus_left` |
+| Go to the pane below | `Alt+J` | `focus_down` |
+| Go to the pane above | `Alt+K` | `focus_up` |
+| Go to the pane on the right | `Alt+L` | `focus_right` |
+| Move the divider left | `Alt+Shift+H` | `resize_left` |
+| Move the divider down | `Alt+Shift+J` | `resize_down` |
+| Move the divider up | `Alt+Shift+K` | `resize_up` |
+| Move the divider right | `Alt+Shift+L` | `resize_right` |
+| Go back | `Alt+Left` | `back` |
+| Go forward | `Alt+Right` | `forward` |
+| Reload | `Ctrl+R` | `reload` |
+| Switch YouTube video-only view on or off | `Ctrl+Shift+Y` | `video_only` |
+| Add or remove bookmark | `Ctrl+D` | `bookmark_toggle` |
+| Show or hide the bookmarks toolbar | `Ctrl+Shift+B` | `bookmark_bar` |
+| Organize bookmarks in the side list | `Ctrl+Shift+O` | `bookmark_tree` |
+| Search bookmarks | None | `bookmarks` |
+| Search history | `Ctrl+H` | `history` |
+| Show downloads | `Ctrl+J` | `downloads` |
+| Clear all browsing history | None | `history_clear` |
+| Show or skip the profile picker at startup | None | `profile_ask` |
+| Switch or create a profile | `Ctrl+Shift+M` | `profiles` |
+| Fill in a saved password | `Ctrl+Shift+L` | `password_fill` |
+| Delete all imported passwords | None | `passwords_clear` |
+| Copy URL | `Ctrl+Shift+C` | `copy_url` |
+| Open in the default browser | None | `open_external` |
+| Show or hide the vertical tab list | None | `sidebar` |
+| Toggle full screen | `F11` | `fullscreen` |
+| Unload all hidden tabs to free memory | None | `free_memory` |
+| Open the settings file | None | `config` |
+| Open developer tools | None | `devtools` |
+
+Find on page (`Ctrl+F`), zoom (`Ctrl++` / `Ctrl+-`), print (`Ctrl+P`) and developer tools (`F12`) are part of WebView2.
+
+## Build
+
+```
+cargo build --release
+```
+
+This creates `target\release\kanso.exe`. The Visual C++ runtime is built in through `.cargo/config.toml`. Run the tests with `cargo test`. `tools/release.ps1` creates the signed files for a release.
+
+## Source files
+
+| File | Role |
+|---|---|
+| `src/app.rs` | Main window: tabs, panes, memory |
+| `src/menu.rs` | The "…" menu |
+| `src/palette.rs` | Command palette |
+| `src/web.rs` | Starting WebView2 and its events |
+| `src/settings.rs` | Settings window |
+| `src/setup.rs` | First-run setup |
+| `src/picker.rs` | Profile picker |
+| `src/lang.rs` | Languages |
+| `src/theme.rs` | Themes |
+| `src/maker.rs` | Window for making a theme |
+| `src/browser.rs` | Registering as a browser in Windows |
+| `src/update.rs` | Automatic updates |
+| `src/taskbar.rs` | Profile mark on the taskbar icon |
+| `src/video.rs` | YouTube video-only view |
+| `src/webstore.rs` | Downloading from the Chrome Web Store |
+| `src/ext.rs` | Finding and copying extensions |
+| `src/books.rs` | Bookmark folders and import |
+| `src/favicon.rs` | Site icons for bookmarks |
+| `src/vault.rs` | Saved passwords and reading import files |
+| `src/ui.rs` | Drawing, colors, fonts |
+| `src/icons.rs` | Button icons |
+| `src/address.rs` | Address bar input |
+| `src/downloads.rs` | Download list |
+| `src/layout.rs` | Split layout |
+| `src/secure.rs` | Unencrypted sites |
+| `src/search.rs` | Telling URLs from searches, filtering |
+| `src/keys.rs` | Actions and shortcuts |
+| `src/store.rs` | Settings, bookmarks, history, session |
+
+## License
+
+[MIT](LICENSE). Licenses of the software Kanso uses are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
