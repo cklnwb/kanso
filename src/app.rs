@@ -111,6 +111,7 @@ pub enum Ev {
     CtrlEnter,
     BookCmd(u32, Vec<usize>),
     OpenMark(String, How),
+    SearchText(Wid, String),
     Wheel(i32),
     Tick,
     Cover,
@@ -146,7 +147,7 @@ impl Ev {
             Controller(w, _) | NavStart(w) | Plain(w, ..) | Probed(w, ..) | NavDone(w, _) | Source(w, _) | Title(w, _) | Audio(w, _)
             | Zoom(w, _) | Favicon(w, ..) | NewWindow(w, ..) | CloseRequested(w) | PageFullscreen(w, _) | PageFocused(w) | Dirty(w)
             | Video(w, ..) | Prepared(w) | ReadAt(w, ..) | StoreAdd(w) | StoreRemove(w) | Download(w, _) | Suspended(w, _)
-            | Crashed(w, _) | Links(w, _) => Some(w.0).filter(|_| *w != HELPER),
+            | Crashed(w, _) | Links(w, _) | SearchText(w, _) => Some(w.0).filter(|_| *w != HELPER),
             _ => None,
         }
     }
@@ -4620,6 +4621,12 @@ impl App {
             }
             Ev::RightUp(x, y) => self.book_menu(x, y),
             Ev::BookCmd(c, path) => self.book_cmd(c, path),
+            Ev::SearchText(w, q) => {
+                if self.tab(w.0).is_some() {
+                    self.focus_pane(w.0);
+                }
+                self.open(search::search_url(&self.cfg.general.search, &q), How::Tab);
+            }
             Ev::OpenMark(u, how) => {
                 self.open(u, how);
                 self.focus_page();

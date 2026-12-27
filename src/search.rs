@@ -86,6 +86,19 @@ pub fn search_url(template: &str, q: &str) -> String {
     template.replace("%s", &percent_encode(q.trim()))
 }
 
+pub fn selected(s: &str) -> String {
+    let s: Vec<&str> = s.split_whitespace().collect();
+    s.join(" ").chars().take(300).collect()
+}
+
+pub fn shorten(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.into();
+    }
+    let s: String = s.chars().take(n - 1).collect();
+    format!("{}…", s.trim_end())
+}
+
 pub fn pretty(url: &str) -> &str {
     let u = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
     let u = u.strip_prefix("www.").unwrap_or(u);
@@ -144,6 +157,13 @@ fn word(w: &str, text: &str, fuzzy: bool) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_text_becomes_one_line() {
+        assert_eq!(selected("  a\r\n\tb　c "), "a b c");
+        assert_eq!(selected(&"あ".repeat(999)).chars().count(), 300);
+        assert_eq!((shorten("abc", 3), shorten("ab cd", 4)), ("abc".to_string(), "ab…".to_string()));
+    }
 
     #[test]
     fn url_or_search() {

@@ -1,5 +1,6 @@
 use crate::app::{Ev, Wid, post, post_tab};
 use crate::keys::{ALT, CTRL, KeyMap, SHIFT};
+use crate::search;
 use crate::ui::wide;
 use std::path::Path;
 use std::rc::Rc;
@@ -289,6 +290,17 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
             })),
             &mut t,
         )?;
+        if let Ok(w) = wv.cast::<ICoreWebView2_11>() {
+            w.add_ContextMenuRequested(
+                &ContextMenuRequestedEventHandler::create(Box::new(move |w, a| {
+                    if let (Some(w), Some(a)) = (w, a) {
+                        let _ = add_search(id, &w, &a);
+                    }
+                    Ok(())
+                })),
+                &mut t,
+            )?;
+        }
         if let Ok(w) = wv.cast::<ICoreWebView2_8>() {
             w.add_IsDocumentPlayingAudioChanged(
                 &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |w, _| {
@@ -376,6 +388,36 @@ fn read_all(s: &windows::Win32::System::Com::IStream) -> Vec<u8> {
             return v;
         }
         v.extend_from_slice(&buf[..n as usize]);
+    }
+}
+
+fn add_search(id: Wid, wv: &ICoreWebView2, a: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<()> {
+    unsafe {
+        let target = a.ContextMenuTarget()?;
+        if !flag(|b| target.HasSelection(b)) {
+            return Ok(());
+        }
+        let text = search::selected(&take(|p| target.SelectionText(p)));
+        if text.is_empty() {
+            return Ok(());
+        }
+        let env: ICoreWebView2Environment9 = wv.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
+        let short = search::shorten(&text, 20).replace('&', "&&");
+        let label = trf!("Search for “{short}”", "「{short}」を検索する", "搜索“{short}”");
+        let item = env.CreateContextMenuItem(&HSTRING::from(label), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND)?;
+        let mut t = 0;
+        item.add_CustomItemSelected(
+            &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                post(Ev::SearchText(id, text.clone()));
+                Ok(())
+            })),
+            &mut t,
+        )?;
+        let list = a.MenuItems()?;
+        let mut n = 0;
+        list.Count(&mut n)?;
+        let copy = (0..n).find(|i| list.GetValueAtIndex(*i).is_ok_and(|m| take(|p| m.Name(p)) == "copy"));
+        list.InsertValueAtIndex(copy.map_or(0, |i| i + 1), &item)
     }
 }
 

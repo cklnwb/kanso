@@ -48,6 +48,7 @@ From the left, the top row has back and forward (only when they can be used), th
 
 - To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The bookmarks toolbar can be shown with either layout
 - After opening a new tab, just type to search or enter a URL
+- Select text on a page and right-click it to search for it in a new tab
 - Drag tabs to reorder them. Close them with the "×", a middle click or `Alt`+click
 - Drag a tab out of the row to give it its own window, or drop it on the tabs of another window of the same profile. The page is not reloaded, so videos and unfinished text carry on
 - Closing one of several windows closes its tabs. `Ctrl+Shift+T` in another window brings them back
