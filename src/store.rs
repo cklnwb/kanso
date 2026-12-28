@@ -194,6 +194,8 @@ pub struct SavedTab {
     pub at: i32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stay: bool,
     #[serde(default)]
     pub group: u32,
 }
@@ -207,10 +209,6 @@ pub struct Session {
     pub maximized: bool,
     #[serde(default)]
     pub marks: bool,
-    #[serde(default)]
-    pub books: bool,
-    #[serde(default)]
-    pub books_w: Option<f32>,
     #[serde(default)]
     pub keep: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

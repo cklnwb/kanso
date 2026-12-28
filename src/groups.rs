@@ -8,6 +8,8 @@ pub struct Group {
     pub color: usize,
     #[serde(default)]
     pub shut: bool,
+    #[serde(default)]
+    pub stay: bool,
 }
 
 pub const COLORS: [([u8; 3], Text); 8] = [
@@ -37,7 +39,7 @@ pub fn fresh(list: &[Group]) -> Group {
     let id = list.iter().map(|g| g.id).max().unwrap_or(0) + 1;
     let used = |c: usize| list.iter().filter(|g| g.color % COLORS.len() == c).count();
     let color = (0..COLORS.len()).min_by_key(|c| used(*c)).unwrap_or(0);
-    Group { id, name: String::new(), color, shut: false }
+    Group { id, name: String::new(), color, shut: false, stay: false }
 }
 
 pub fn order(tabs: &[(bool, u32)]) -> Vec<usize> {

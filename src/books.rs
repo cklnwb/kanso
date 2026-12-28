@@ -7,8 +7,6 @@ pub struct Bookmark {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<Bookmark>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open: bool,
 }
 
 impl Bookmark {
@@ -23,27 +21,6 @@ impl Bookmark {
     pub fn name(&self) -> &str {
         if self.title.is_empty() { &self.url } else { &self.title }
     }
-}
-
-pub struct Row<'a> {
-    pub path: Vec<usize>,
-    pub item: &'a Bookmark,
-}
-
-pub fn rows(list: &[Bookmark]) -> Vec<Row<'_>> {
-    fn walk<'a>(list: &'a [Bookmark], at: &mut Vec<usize>, out: &mut Vec<Row<'a>>) {
-        for (i, b) in list.iter().enumerate() {
-            at.push(i);
-            out.push(Row { path: at.clone(), item: b });
-            if let Some(c) = b.children.as_ref().filter(|_| b.open) {
-                walk(c, at, out);
-            }
-            at.pop();
-        }
-    }
-    let mut out = vec![];
-    walk(list, &mut vec![], &mut out);
-    out
 }
 
 pub fn pages(list: &[Bookmark]) -> Vec<&Bookmark> {
@@ -73,7 +50,7 @@ pub fn insert(list: &mut Vec<Bookmark>, parent: &[usize], at: usize, b: Bookmark
     Some([parent, &[at]].concat())
 }
 
-pub fn tops(sel: &[Vec<usize>]) -> Vec<Vec<usize>> {
+fn tops(sel: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut v = sel.to_vec();
     v.sort();
     v.dedup();
@@ -216,10 +193,18 @@ mod tests {
         Bookmark::page(n, &format!("https://{n}.test/"))
     }
     fn f(n: &str, c: Vec<Bookmark>) -> Bookmark {
-        Bookmark { open: true, ..Bookmark::folder(n, c) }
+        Bookmark::folder(n, c)
     }
     fn show(list: &[Bookmark]) -> String {
-        rows(list).iter().map(|r| format!("{}{}", "-".repeat(r.path.len() - 1), r.item.title)).collect::<Vec<_>>().join(" ")
+fn walk(list: &[Bookmark], deep: usize, out: &mut Vec<String>) {
+            for b in list {
+                out.push(format!("{}{}", "-".repeat(deep), b.title));
+                walk(b.children.as_deref().unwrap_or_default(), deep + 1, out);
+            }
+        }
+        let mut out = vec![];
+        walk(list, 0, &mut out);
+        out.join(" ")
     }
 
     #[test]
@@ -274,7 +259,6 @@ mod tests {
         let mut v = vec![p("a"), p("mine"), p("b"), f("F", vec![p("c")])];
         let new = vec![f("F", vec![p("b"), p("c"), p("n")]), f("G", vec![p("a")]), p("mine")];
         assert_eq!(merge(&mut v, new.clone()), (1, 2));
-        v[2].open = true;
         assert_eq!(show(&v), "mine F -c -b -n G -a");
         assert_eq!(merge(&mut v, new), (0, 0));
         remove_url(&mut v, "https://b.test/");

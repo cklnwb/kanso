@@ -108,7 +108,7 @@ The number at the top right covers all open profiles.
 - Above 100 MB in total, memory that has not been used for a while is handed back to Windows while you are not using Kanso. Windows compresses it or writes it to disk, and brings it back when needed, which can cause a short wait
 - Above 300 MB, counted before handing memory back, hidden tabs are unloaded, oldest first, until the total fits. They reload when you view them again
 - Hidden tabs are unloaded after 15 minutes in any case
-- Tabs that are playing, loading or downloading, and sites listed under `keep`, are left alone. Pages with unfinished text are not unloaded, but text inside embedded frames cannot be detected
+- Tabs that are playing, loading or downloading, and sites listed under `keep`, are left alone. Right-click a tab or a group name and choose Never unload to keep that tab or the whole group in memory. It can still be suspended. Pages with unfinished text are not unloaded, but text inside embedded frames cannot be detected
 - A YouTube video in a new, unloaded or restored tab stays paused until you press play. Videos you choose after that in the same tab play as usual
 - Theater mode on YouTube is remembered after Kanso is closed
 - An unloaded tab returns to where you were reading, but loses its back history. The position can be off on pages where only a part scrolls or whose content changes
@@ -194,14 +194,9 @@ Kanso adds uBlock Origin Lite from the Chrome Web Store on the first start. It m
 - Click to open, or `Ctrl`+click or middle-click to open in a new tab
 - Folders open below the toolbar. What does not fit is under "»" at the right end
 - Drag to reorder. Drop on the middle of a folder to put a bookmark in it
-- Right-click to rename, delete or create a folder
-
-`Ctrl+Shift+O` opens a list on the right for organizing many at once.
-
-- Drag its edge to change the width
-- Drag from an empty place to select several, then drag them together or right-click to delete them or put them in a new folder
+- Right-click to rename, edit the link, delete or create a folder. This also works on bookmarks inside an open folder, where you can move them out of it
 - Deleting a folder deletes what is in it
-- Site icons are fetched directly from each site when the list is first opened, then kept
+- Site icons are fetched directly from each site when the toolbar is first shown, then kept
 
 ## Importing passwords and bookmarks
 
@@ -275,7 +270,6 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Switch YouTube video-only view on or off | `Ctrl+Shift+Y` | `video_only` |
 | Add or remove bookmark | `Ctrl+D` | `bookmark_toggle` |
 | Show or hide the bookmarks bar | `Ctrl+Shift+B` | `bookmark_bar` |
-| Organize bookmarks in the side list | `Ctrl+Shift+O` | `bookmark_tree` |
 | Search bookmarks | None | `bookmarks` |
 | Search history | `Ctrl+H` | `history` |
 | Show downloads | `Ctrl+J` | `downloads` |

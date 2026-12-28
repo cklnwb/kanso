@@ -22,6 +22,8 @@ pub enum Pick {
     Quit,
     Zoom(i32),
     TabPin(TabId),
+    TabStay(TabId),
+    GroupStay(u32),
     TabReload(TabId),
     TabClose(TabId),
     TabOthers(TabId),

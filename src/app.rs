@@ -112,6 +112,7 @@ pub enum Ev {
     Enter,
     CtrlEnter,
     BookCmd(u32, Vec<usize>),
+    BookMenu(i32, i32, Vec<usize>),
     OpenMark(String, How),
     SearchText(Wid, String),
     Wheel(i32),
@@ -169,6 +170,8 @@ impl Ev {
 thread_local! {
     static APPS: RefCell<Vec<App>> = const { RefCell::new(vec![]) };
     static QUEUE: RefCell<VecDeque<(At, Ev)>> = const { RefCell::new(VecDeque::new()) };
+    static SPOTS: RefCell<Vec<(isize, usize, Vec<usize>)>> = const { RefCell::new(vec![]) };
+    static SPOT: RefCell<Option<Vec<usize>>> = const { RefCell::new(None) };
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
     static REPORT: RefCell<Option<String>> = const { RefCell::new(None) };
     static MAIN: Cell<HWND> = const { Cell::new(NO_WINDOW) };
@@ -281,11 +284,9 @@ fn enter(apps: &mut [App], i: usize) {
     let a = &mut apps[i];
     let rev = a.store.rev.get();
     if std::mem::replace(&mut a.book_rev, rev) != rev {
-        a.book_sel.clear();
         a.renaming.clear();
         a.naming = None;
-        (a.grab, a.band) = (None, None);
-        a.clamp_books();
+        a.grab = None;
         a.load_sites();
     }
 }
@@ -604,14 +605,12 @@ const MENU_SPLIT: u32 = 2;
 const MENU_RENAME: u32 = 3;
 const MENU_DELETE: u32 = 4;
 const MENU_FOLDER: u32 = 5;
-const MENU_GATHER: u32 = 6;
-const MENU_PANE: u32 = 7;
+const MENU_OUT: u32 = 6;
 const MENU_HIDE: u32 = 8;
 const MENU_UNPIN: u32 = 9;
 const MENU_EXT: u32 = 10;
+const MENU_URL: u32 = 12;
 const MENU_LINKS: u32 = 1000;
-
-const BOOKS_MIN: i32 = 26;
 
 struct Menu {
     at: POINT,
@@ -624,6 +623,7 @@ struct Menu {
 struct MenuLink {
     name: String,
     icon: Option<HBITMAP>,
+    path: Vec<usize>,
     to: Target,
 }
 
@@ -644,12 +644,6 @@ struct Drop {
     at: usize,
     row: usize,
     side: i32,
-}
-
-struct Band {
-    from: (i32, i32),
-    to: (i32, i32),
-    moved: bool,
 }
 
 enum Job {
@@ -710,6 +704,7 @@ struct Tab {
     recorded: String,
     at: (String, i32),
     pinned: bool,
+    stay: bool,
     group: u32,
 }
 
@@ -718,7 +713,7 @@ impl Tab {
         Tab {
             id, generation: 0, url, title, page: Page::None, pending: None, loading: false, suspended: false,
             suspending: false, audio: false, dirty: false, downloads: 0, zoom: 1.0, icon: None, icon_png: vec![],
-            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0), pinned: false, group: 0,
+            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0), pinned: false, stay: false, group: 0,
         }
     }
     fn wid(&self) -> Wid {
@@ -772,12 +767,6 @@ enum Hit {
     Mark(usize),
     MarkMore,
     MarkBar,
-    Book(usize),
-    BookPane,
-    BookEdge,
-    BookSearch,
-    BookNew,
-    BookClose,
     Profile,
     Menu,
     Min,
@@ -825,15 +814,9 @@ struct App {
     clock: u64,
     layout: Node,
     focus: TabId,
-    books: bool,
-    books_w: Option<f32>,
     marks: bool,
-    edge: Option<i32>,
-    book_scroll: usize,
     icons: Icons,
     grab: Option<Grab>,
-    band: Option<Band>,
-    book_sel: Vec<Vec<usize>>,
     renaming: Vec<usize>,
     naming: Option<u32>,
     groups: Vec<Group>,
@@ -1041,7 +1024,7 @@ fn restored(ses: &Session, seen: &mut HashSet<TabId>) -> (Vec<Tab>, Option<Node>
         .tabs
         .iter()
         .filter(|t| seen.insert(t.id))
-        .map(|t| Tab { at: (t.url.clone(), t.at), pinned: t.pinned, group: t.group, ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
+        .map(|t| Tab { at: (t.url.clone(), t.at), pinned: t.pinned, stay: t.stay, group: t.group, ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
         .collect();
     let mut layout = ses.layout.clone();
     for id in ses.layout.iter().flat_map(|l| l.leaves()) {
@@ -1156,7 +1139,6 @@ struct TabRow {
 struct Areas {
     strip: Rc4,
     marks: Option<Rc4>,
-    books: Option<Rc4>,
     panes: Rc4,
 }
 
@@ -1211,15 +1193,9 @@ impl App {
                 pal: Palette::new(hwnd, inst, colors)?,
                 addr: Address::new(hwnd, inst, colors)?,
                 store, colors, theme, dark, trying: false, trying_font: false, fonts: vec![], env_state: Env::None, env: None, tabs, clock: 0, layout, focus,
-                books: ses.books,
                 marks: ses.marks,
-                books_w: ses.books_w.filter(|w| w.is_finite()),
-                edge: None,
-                book_scroll: 0,
                 icons,
                 grab: None,
-                band: None,
-                book_sel: vec![],
                 renaming: vec![],
                 naming: None,
                 groups: ses.groups.clone(),
@@ -1409,17 +1385,13 @@ impl App {
 
     fn areas(&self) -> Areas {
         let c = self.client();
-        let (cw, lh) = (self.font.cw, self.bar.lh);
+        let lh = self.bar.lh;
         let row = if self.fullscreen.is_some() { 0 } else { lh * 5 / 3 * if self.stacked() { 2 } else { 1 } };
         let strip = Rc4 { h: row, ..c };
         let marks = (self.marks && row > 0).then_some(Rc4 { y: row, h: lh * 3 / 2, ..c });
         let row = row + marks.map_or(0, |m| m.h);
         let body = Rc4 { y: row, h: (c.h - row).max(0), ..c };
-        let bw = self.books_w.map_or((42 * cw).min(c.w / 3), |w| (w * cw as f32) as i32).min(c.w - 40 * cw).max(BOOKS_MIN * cw);
-        let on = self.books && self.fullscreen.is_none() && c.w > 70 * cw;
-        let books = on.then_some(Rc4 { x: c.w - bw, w: bw, ..body });
-        let w = body.w - books.map_or(0, |b| b.w);
-        Areas { strip, marks, books, panes: Rc4 { w, ..body } }
+        Areas { strip, marks, panes: body }
     }
 
     fn rows(&self, s: Rc4) -> (Rc4, Rc4) {
@@ -1681,15 +1653,6 @@ impl App {
             }
             return list.iter().position(on).map_or(Hit::MarkBar, Hit::Mark);
         }
-        if let Some(b) = a.books.filter(|b| b.contains(x, y)) {
-            if x < b.x + self.font.cw {
-                return Hit::BookEdge;
-            }
-            if let Some(h) = self.book_buttons(b).into_iter().find(|i| i.1.contains(x, y)) {
-                return h.0;
-            }
-            return self.book_row_at(b, y).map_or(Hit::BookPane, Hit::Book);
-        }
         if let Some((id, r)) = self.layout.rects(a.panes).into_iter().find(|(_, r)| r.contains(x, y))
             && self.tab(id).is_some_and(|t| t.warn.is_some())
             && let Some(b) = self.warn_buttons(self.inner(r)).iter().find(|b| b.1.contains(x, y))
@@ -1898,6 +1861,7 @@ impl App {
         use menu::{Item, Kind, Pick};
         const DOT: &str = "\u{E91F}";
         let item = |icon, label: &str, p| Item::new(icon, label, "", Kind::Do(p));
+        let stay = |on: bool, p| Item::new("\u{E72E}", tr!("Never unload", "アンロードしない", "不释放"), if on { "\u{2713}" } else { "" }, Kind::Do(p));
         let h = self.hit(x, y);
         let items = if let Hit::Group(g) = h {
             let Some(now) = self.group(g).map(|g| g.color % groups::COLORS.len()) else { return false };
@@ -1907,6 +1871,7 @@ impl App {
             vec![
                 item("\u{E8AC}", tr!("Rename group", "グループの名前を変える", "重命名分组"), Pick::GroupName(g)),
                 Item::new("\u{E790}", tr!("Color", "色", "颜色"), "", Kind::Sub(colors.collect())),
+                stay(self.group(g).is_some_and(|g| g.stay), Pick::GroupStay(g)),
                 Item::line(),
                 item("", tr!("Ungroup", "グループを解除", "取消分组"), Pick::GroupFree(g)),
                 item("\u{E711}", tr!("Close all tabs in the group", "グループのタブをすべて閉じる", "关闭分组中的所有标签页"), Pick::GroupClose(g)),
@@ -1917,6 +1882,7 @@ impl App {
             let mut v = vec![
                 item("\u{E72C}", tr!("Reload", "再読み込み", "重新加载"), Pick::TabReload(id)),
                 item(pin.0, pin.1, Pick::TabPin(id)),
+                stay(t.stay, Pick::TabStay(id)),
                 Item::line(),
                 item("\u{E8F4}", tr!("Add to new group", "新しいグループに追加", "添加到新分组"), Pick::TabNewGroup(id)),
             ];
@@ -1958,6 +1924,18 @@ impl App {
         use menu::Pick::*;
         match p {
             TabPin(id) => self.pin(id),
+            TabStay(id) => {
+                if let Some(t) = self.tab_mut(id) {
+                    t.stay = !t.stay;
+                }
+                self.save = true;
+            }
+            GroupStay(g) => {
+                if let Some(g) = self.groups.iter_mut().find(|o| o.id == g) {
+                    g.stay = !g.stay;
+                }
+                self.save = true;
+            }
             TabReload(id) => self.reload_tab(id),
             TabClose(id) => self.close_tab(id),
             TabOthers(id) => {
@@ -2243,6 +2221,10 @@ impl App {
         site_in(&self.cfg.memory.keep, url) || site_in(&self.keep, url)
     }
 
+    fn stays(&self, t: &Tab) -> bool {
+        t.stay || self.group(t.group).is_some_and(|g| g.stay)
+    }
+
     fn manage_memory(&mut self) {
         for t in &mut self.tabs {
             if t.loading || t.audio || t.suspended || t.suspending || t.settle.is_none_or(|s| s.elapsed().as_secs() < SETTLE) {
@@ -2266,9 +2248,10 @@ impl App {
             let shown = self.layout.contains(t.id);
             let timeout = d > 0 && age >= d && !shown;
             let tight = over && s > 0 && age >= if shown { s.max(AWAY_DISCARD) } else { s };
-            if !t.dirty && timeout {
+            let free = !t.dirty && !self.stays(t);
+            if free && timeout {
                 gone.push(t.id);
-            } else if !t.dirty && tight {
+            } else if free && tight {
                 extra.push((since, t.id));
             } else if s > 0 && age >= s && !t.suspended && !t.suspending {
                 sleep.push(t.id);
@@ -2568,9 +2551,6 @@ impl App {
             }
             if let Some(m) = a.marks {
                 p.with_font(&self.bar, |p| self.draw_marks(p, m));
-            }
-            if let Some(b) = a.books {
-                self.draw_books(p, b);
             }
             for (id, r) in &self.layout.rects(a.panes) {
                 let Some(t) = self.tab(*id) else { continue };
@@ -2887,19 +2867,23 @@ impl App {
     fn mark_click(&mut self, i: usize, how: How) {
         let Some(m) = self.store.bookmarks.get(i) else { return };
         match &m.children {
-            Some(c) => self.mark_menu(self.links(c), Some(i)),
+            Some(c) => self.mark_menu(self.links(c, &[i], 0), Some(i)),
             None => self.open(m.url.clone(), how),
         }
     }
 
-    fn links(&self, list: &[Bookmark]) -> Vec<MenuLink> {
+    fn links(&self, list: &[Bookmark], home: &[usize], from: usize) -> Vec<MenuLink> {
         let s = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(self.hwnd)) };
-        let link = |b: &Bookmark| MenuLink {
-            name: b.name().into(),
-            icon: self.icons.get(&b.url).filter(|_| b.children.is_none()).and_then(|i| i.bitmap(s)),
-            to: b.children.as_ref().map_or_else(|| Target::Page(b.url.clone()), |c| Target::Folder(self.links(c))),
+        let link = |(i, b): (usize, &Bookmark)| {
+            let path = [home, &[from + i]].concat();
+            MenuLink {
+                name: b.name().into(),
+                icon: self.icons.get(&b.url).filter(|_| b.children.is_none()).and_then(|i| i.bitmap(s)),
+                to: b.children.as_ref().map_or_else(|| Target::Page(b.url.clone()), |c| Target::Folder(self.links(c, &path, 0))),
+                path,
+            }
         };
-        list.iter().map(link).collect()
+        list.iter().enumerate().map(link).collect()
     }
 
     fn mark_menu(&self, links: Vec<MenuLink>, i: Option<usize>) {
@@ -2912,127 +2896,6 @@ impl App {
         }
     }
 
-    fn book_buttons(&self, b: Rc4) -> [(Hit, Rc4); 3] {
-        let s = self.font.lh * 4 / 3;
-        let at = |i: i32| Rc4 { x: b.x + b.w - self.font.cw / 2 - (3 - i) * s, y: b.y + self.font.lh / 3, w: s, h: s };
-        [(Hit::BookSearch, at(0)), (Hit::BookNew, at(1)), (Hit::BookClose, at(2))]
-    }
-
-    fn book_list(&self, b: Rc4) -> (Rc4, i32) {
-        let head = self.font.lh * 2;
-        (Rc4 { y: b.y + head, h: (b.h - head - self.font.lh / 2).max(0), ..b }, self.font.lh * 4 / 3)
-    }
-
-    fn book_row_at(&self, b: Rc4, y: i32) -> Option<usize> {
-        let (l, rh) = self.book_list(b);
-        let i = usize::try_from((y - l.y).div_euclid(rh)).ok().filter(|i| *i < (l.h / rh) as usize)? + self.book_scroll;
-        (i < books::rows(&self.store.bookmarks).len()).then_some(i)
-    }
-
-    fn draw_books(&self, p: &Painter, b: Rc4) {
-        let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
-        if self.edge.is_some() || self.hot == Hit::BookEdge {
-            p.fill(Rc4 { w: (cw / 2).max(3), ..b }, c.accent);
-        } else {
-            p.fill(Rc4 { w: 1, ..b }, c.line);
-        }
-        let buttons = self.book_buttons(b);
-        let head = buttons[0].1;
-        let title = if self.book_sel.len() > 1 { trf!("{} selected", "{} 件を選択中", "已选择 {} 项", self.book_sel.len()) } else { tr!("Bookmarks", "ブックマーク", "书签").into() };
-        p.text(Rc4 { x: b.x + 2 * cw, w: head.x - b.x - 3 * cw, ..head }, &title, c.text);
-        for ((h, r), g) in buttons.into_iter().zip(["\u{E721}", "\u{E8F4}", "\u{E8BB}"]) {
-            if self.hot == h {
-                p.round(r, r.w, c.line);
-            }
-            p.glyph(r, g, c.text, h == Hit::BookClose);
-        }
-        let (l, rh) = self.book_list(b);
-        let rows = books::rows(&self.store.bookmarks);
-        if rows.is_empty() {
-            let r = Rc4 { x: l.x + 2 * cw, w: l.w - 4 * cw, h: lh, ..l };
-            p.text(r, tr!("Nothing here yet. Add pages with the star", "まだありません。星の印で追加できます", "还没有书签。可以用星标添加"), c.dim);
-        }
-        let here = &self.focused().url;
-        let to = self.grab.as_ref().filter(|_| !matches!(self.press, Hit::Mark(_))).and_then(|g| g.to.as_ref());
-        let busy = self.grab.as_ref().is_some_and(|g| g.moved) || self.band.as_ref().is_some_and(|b| b.moved);
-        for (i, row) in rows.iter().enumerate().skip(self.book_scroll).take((l.h / rh) as usize) {
-            let r = Rc4 { x: l.x + cw, y: l.y + (i - self.book_scroll) as i32 * rh, w: l.w - 2 * cw, h: rh };
-            let folder = row.item.children.is_some();
-            if to.is_some_and(|t| (t.row, t.side) == (i, 0)) {
-                p.round(r, lh / 2, c.line);
-            } else if self.book_sel.contains(&row.path) {
-                p.fill(r, c.sel);
-                p.fill(Rc4 { w: (cw / 3).max(2), ..r }, c.accent);
-            } else if self.hot == Hit::Book(i) && !busy {
-                p.round(r, lh / 2, c.sel);
-            }
-            let s = lh * 5 / 6;
-            let mut x = r.x + self.book_indent(row.path.len());
-            let at = |x: i32| Rc4 { x, y: r.y + (rh - s) / 2, w: s, h: s };
-            if folder {
-                p.glyph(at(x), if row.item.open { "\u{E70D}" } else { "\u{E76C}" }, c.dim, true);
-            }
-            x += s + cw / 4;
-            match self.icons.get(&row.item.url) {
-                Some(i) if !folder => p.icon(at(x), i),
-                _ => {
-                    p.glyph(at(x), if folder { "\u{E8B7}" } else { "\u{E774}" }, if folder { c.accent } else { c.dim }, false);
-                }
-            }
-            x += s + cw;
-            let end = r.x + r.w - cw / 2;
-            let t = Rc4 { x, y: r.y + (rh - lh) / 2, w: (end - x).max(0), h: lh };
-            p.text(t, row.item.name(), if !folder && row.item.url == *here { c.accent } else { c.text });
-            if let Some(t) = to.filter(|t| t.row == i && t.side != 0) {
-                let y = if t.side < 0 { r.y } else { r.y + rh };
-                let dx = self.book_indent(t.parent.len() + 1);
-                p.fill(Rc4 { x: r.x + dx, y: y - 1, w: r.w - dx, h: 3 }, c.accent);
-            }
-        }
-        if let Some(d) = self.band.as_ref().filter(|d| d.moved) {
-            let y = |y: i32| (y - self.book_scroll as i32 * rh + l.y).clamp(l.y, l.y + l.h);
-            let x = |x: i32| x.clamp(l.x + 2, l.x + l.w - 2);
-            let (x0, x1) = (x(d.from.0.min(d.to.0)), x(d.from.0.max(d.to.0)));
-            let (y0, y1) = (y(d.from.1.min(d.to.1)), y(d.from.1.max(d.to.1)));
-            let r = Rc4 { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-            for e in [Rc4 { h: 1, ..r }, Rc4 { y: y1, h: 1, ..r }, Rc4 { w: 1, ..r }, Rc4 { x: x1, w: 1, ..r }] {
-                p.fill(e, c.accent);
-            }
-        }
-    }
-
-    fn book_indent(&self, depth: usize) -> i32 {
-        self.font.cw / 2 + (depth as i32 - 1) * self.font.lh * 5 / 6
-    }
-
-    fn on_book_name(&self, b: Rc4, i: usize, x: i32) -> bool {
-        let f = &self.font;
-        books::rows(&self.store.bookmarks).get(i).is_some_and(|r| {
-            let icons = 2 * (f.lh * 5 / 6) + f.cw * 9 / 4;
-            x < b.x + f.cw + self.book_indent(r.path.len()) + icons + text_width(f, r.item.name())
-        })
-    }
-
-    fn book_press(&mut self, b: Rc4, x: i32, y: i32) {
-        let row = match self.press {
-            Hit::Book(i) => books::rows(&self.store.bookmarks).get(i).map(|r| (i, r.path.clone())),
-            _ => None,
-        };
-        (self.grab, self.band) = (None, None);
-        match row {
-            Some((i, path)) if self.book_sel.contains(&path) || self.on_book_name(b, i, x) => {
-                let paths = if self.book_sel.contains(&path) { self.book_sel.clone() } else { vec![path] };
-                self.grab = Some(Grab { paths, from: (x, y), moved: false, to: None });
-            }
-            _ => {
-                let (l, rh) = self.book_list(b);
-                let p = (x, y - l.y + self.book_scroll as i32 * rh);
-                self.band = Some(Band { from: p, to: p, moved: false });
-            }
-        }
-        self.capture();
-    }
-
     fn capture(&self) {
         unsafe {
             if button() {
@@ -3042,93 +2905,19 @@ impl App {
     }
 
     fn book_drag(&mut self, x: i32, y: i32, left: bool) {
-        if self.grab.is_none() && self.band.is_none() {
+        if self.grab.is_none() {
             return;
         }
         if !left {
-            (self.grab, self.band) = (None, None);
-            self.redraw();
-            return;
-        }
-        if matches!(self.press, Hit::Mark(_)) {
-            let to = self.mark_drop(x, y);
-            if let Some(g) = &mut self.grab {
-                g.moved |= (x - g.from.0).abs().max((y - g.from.1).abs()) >= self.font.lh / 3;
-                g.to = to.filter(|t| !g.paths.iter().any(|p| t.parent.starts_with(p)));
-            }
+            self.grab = None;
             return self.redraw();
         }
-        let Some(b) = self.areas().books else { return };
-        let (l, rh) = self.book_list(b);
-        let near = self.font.lh / 3;
-        let scrolled = self.book_scroll as i32 * rh;
-        if let Some(d) = &mut self.band {
-            d.to = (x, y - l.y + scrolled);
-            d.moved |= (d.to.0 - d.from.0).abs().max((d.to.1 - d.from.1).abs()) >= near;
-        }
+        let to = self.mark_drop(x, y);
         if let Some(g) = &mut self.grab {
-            g.moved |= (x - g.from.0).abs().max((y - g.from.1).abs()) >= near;
-        }
-        if !self.grab.as_ref().map_or_else(|| self.band.as_ref().is_some_and(|d| d.moved), |g| g.moved) {
-            return;
-        }
-        if y > l.y + l.h {
-            self.book_scroll += 1;
-        } else if y < l.y {
-            self.book_scroll = self.book_scroll.saturating_sub(1);
-        }
-        self.clamp_books();
-        if let Some(d) = &self.band {
-            let (y0, y1) = (d.from.1.min(d.to.1), d.from.1.max(d.to.1));
-            let rows = books::rows(&self.store.bookmarks);
-            let hit = rows.into_iter().enumerate().filter(|(i, _)| *i as i32 * rh < y1 && (*i as i32 + 1) * rh > y0);
-            self.book_sel = hit.map(|(_, r)| r.path).collect();
-        }
-        let to = self.drop_at(x, y);
-        if let Some(g) = &mut self.grab {
+            g.moved |= (x - g.from.0).abs().max((y - g.from.1).abs()) >= self.font.lh / 3;
             g.to = to.filter(|t| !g.paths.iter().any(|p| t.parent.starts_with(p)));
         }
         self.redraw();
-    }
-
-    fn drop_at(&self, x: i32, y: i32) -> Option<Drop> {
-        let b = self.areas().books?;
-        if x < b.x {
-            return None;
-        }
-        let (l, rh) = self.book_list(b);
-        let rows = books::rows(&self.store.bookmarks);
-        if rows.is_empty() {
-            return None;
-        }
-        if y < l.y {
-            return Some(Drop { parent: vec![], at: 0, row: 0, side: -1 });
-        }
-        let Some(i) = self.book_row_at(b, y) else {
-            let shown = self.book_scroll + (l.h / rh) as usize;
-            return Some(Drop { parent: vec![], at: usize::MAX, row: rows.len().min(shown).max(1) - 1, side: 1 });
-        };
-        let part = (y - l.y).rem_euclid(rh) * 4 / rh;
-        let row = &rows[i];
-        let (&n, parent) = row.path.split_last()?;
-        let before = Some(Drop { parent: parent.to_vec(), at: n, row: i, side: -1 });
-        if row.item.children.is_some() {
-            if part == 0 {
-                return before;
-            }
-            if part < 3 {
-                return Some(Drop { parent: row.path.clone(), at: usize::MAX, row: i, side: 0 });
-            }
-            if row.item.open {
-                return Some(Drop { parent: row.path.clone(), at: 0, row: i, side: 1 });
-            }
-        } else if part < 2 {
-            return before;
-        }
-        let out = rows.get(i + 1).map_or(1, |r| r.path.len()).min(row.path.len());
-        let want = (x - b.x - self.font.cw - self.book_indent(1)).max(0) / (self.font.lh * 5 / 6) + 1;
-        let d = (want as usize).clamp(out, row.path.len());
-        Some(Drop { parent: row.path[..d - 1].to_vec(), at: row.path[d - 1] + 1, row: i, side: 1 })
     }
 
     fn load_sites(&mut self) {
@@ -3168,38 +2957,18 @@ impl App {
 
     fn want_icons(&mut self) {
         self.load_sites();
-        if self.books || self.marks {
+        if self.marks {
             let urls = books::pages(&self.store.bookmarks).into_iter().map(|b| b.url.as_str());
             self.icons.want(urls, self.hwnd, WM_ICON);
         }
     }
 
     fn books_changed(&mut self) {
-        self.book_sel.clear();
         if self.store.save_bookmarks().is_err() {
             self.say(tr!("Could not save bookmarks", "ブックマークを保存できませんでした", "无法保存书签"));
         }
-        self.clamp_books();
         self.want_icons();
         self.redraw();
-    }
-
-    fn clamp_books(&mut self) {
-        let Some(b) = self.areas().books else { return };
-        let (l, rh) = self.book_list(b);
-        let n = books::rows(&self.store.bookmarks).len();
-        self.book_scroll = self.book_scroll.min(n.saturating_sub((l.h / rh) as usize));
-    }
-
-    fn book_click(&mut self, i: usize, how: How) {
-        let Some((path, url)) = books::rows(&self.store.bookmarks).get(i).map(|r| (r.path.clone(), r.item.url.clone())) else { return };
-        let Some(b) = books::get(&mut self.store.bookmarks, &path) else { return };
-        if b.children.is_some() {
-            b.open = !b.open;
-            self.books_changed();
-        } else {
-            self.open(url, how);
-        }
     }
 
     fn book_menu(&mut self, x: i32, y: i32) {
@@ -3212,28 +2981,17 @@ impl App {
             }
             return;
         }
-        let bar = matches!(h, Hit::Mark(_) | Hit::MarkMore | Hit::MarkBar);
-        if bar {
-            self.book_sel.clear();
+        match h {
+            Hit::Mark(i) => self.book_menu_for(x, y, vec![i]),
+            Hit::MarkMore | Hit::MarkBar => self.book_menu_for(x, y, vec![]),
+            _ => {}
         }
-        let row = match h {
-            Hit::Book(i) => books::rows(&self.store.bookmarks).get(i).map(|r| (r.path.clone(), r.item.clone())),
-            Hit::Mark(i) => self.store.bookmarks.get(i).map(|b| (vec![i], b.clone())),
-            Hit::BookPane | Hit::MarkMore | Hit::MarkBar => None,
-            _ => return,
-        };
+    }
+
+    fn book_menu_for(&mut self, x: i32, y: i32, path: Vec<usize>) {
         let mut items = vec![];
         let mut confirm = None;
-        let many = self.book_sel.len() > 1 && row.as_ref().is_some_and(|r| self.book_sel.contains(&r.0));
-        if !many {
-            self.book_sel.clear();
-            self.redraw();
-        }
-        if many {
-            let n = books::tops(&self.book_sel).len();
-            confirm = Some(trf!("Delete the {n} selected items? Folders are deleted with their contents.\nThis cannot be undone.", "選んだ {n} 件を削除しますか？フォルダーは中身も消えます。\n元に戻せません。", "要删除所选的 {n} 项吗？文件夹中的内容也会一并删除。\n此操作无法撤销。"));
-            items.extend([(MENU_GATHER, tr!("Move into a new folder", "新しいフォルダーにまとめる", "放入新文件夹")), (MENU_DELETE, tr!("Delete selected", "選んだものを削除", "删除所选项")), (0, "")]);
-        } else if let Some((_, b)) = &row {
+        if let Some(b) = books::get(&mut self.store.bookmarks, &path) {
             if let Some(c) = &b.children {
                 let n = books::pages(c).len();
                 if !c.is_empty() {
@@ -3242,13 +3000,18 @@ impl App {
             } else {
                 items.extend([(MENU_TAB, tr!("Open in new tab", "新しいタブで開く", "在新标签页中打开")), (MENU_SPLIT, tr!("Open in split on the right", "右に分割して開く", "在右侧分屏打开")), (0, "")]);
             }
-            items.extend([(MENU_RENAME, tr!("Rename", "名前を変える", "重命名")), (MENU_DELETE, tr!("Delete", "削除", "删除")), (0, "")]);
+            items.push((MENU_RENAME, tr!("Rename", "名前を変える", "重命名")));
+            if b.children.is_none() {
+                items.push((MENU_URL, tr!("Edit link", "リンクを編集", "编辑链接")));
+            }
+            if path.len() > 1 {
+                items.push((MENU_OUT, tr!("Move out of folder", "フォルダーの外に出す", "移出文件夹")));
+            }
+            items.extend([(MENU_DELETE, tr!("Delete", "削除", "删除")), (0, "")]);
         }
         items.push((MENU_FOLDER, tr!("New folder", "新しいフォルダー", "新建文件夹")));
-        if bar {
-            items.extend([(0, ""), (MENU_PANE, tr!("Organize in the side list", "右の一覧で整理する", "在右侧列表中整理")), (MENU_HIDE, tr!("Hide bookmarks bar", "ブックマークバーを隠す", "隐藏书签栏"))]);
-        }
-        MENU.set(Some(Menu { at: POINT { x, y }, items, path: row.map(|r| r.0).unwrap_or_default(), confirm, links: vec![] }));
+        items.extend([(0, ""), (MENU_HIDE, tr!("Hide bookmarks bar", "ブックマークバーを隠す", "隐藏书签栏"))]);
+        MENU.set(Some(Menu { at: POINT { x, y }, items, path, confirm, links: vec![] }));
         unsafe {
             let _ = PostMessageW(Some(self.hwnd), WM_MENU, WPARAM(0), LPARAM(0));
         }
@@ -3257,11 +3020,6 @@ impl App {
     fn book_cmd(&mut self, cmd: u32, path: Vec<usize>) {
         let list = &mut self.store.bookmarks;
         match cmd {
-            MENU_PANE => {
-                if !self.books {
-                    self.act(Action::BookmarkTree);
-                }
-            }
             MENU_HIDE => self.act(Action::BookmarkBar),
             MENU_EXT => self.act(Action::Extensions),
             MENU_UNPIN => {
@@ -3282,32 +3040,27 @@ impl App {
                     self.show_palette(Mode::Rename, &t);
                 }
             }
-            MENU_DELETE => {
-                let all = if self.book_sel.contains(&path) { books::tops(&self.book_sel) } else { vec![path] };
-                for p in all.iter().rev() {
-                    books::remove(list, p);
+            MENU_URL => {
+                if let Some(u) = books::get(list, &path).filter(|b| b.children.is_none()).map(|b| b.url.clone()) {
+                    self.renaming = path;
+                    self.show_palette(Mode::BookUrl, &u);
                 }
+            }
+            MENU_DELETE => {
+                books::remove(list, &path);
                 self.books_changed();
             }
-            MENU_GATHER => {
-                let all = books::tops(&self.book_sel);
-                let Some((at, parent)) = all.first().and_then(|p| p.split_last()) else { return };
-                let Some(new) = books::relocate(list, &all, parent, *at) else { return };
-                let inner: Vec<Bookmark> = new.iter().rev().filter_map(|p| books::remove(list, p)).collect();
-                let f = Bookmark { open: true, ..Bookmark::folder(tr!("New folder", "新しいフォルダー", "新建文件夹"), inner.into_iter().rev().collect()) };
-                let made = books::insert(list, parent, *at, f);
-                self.books_changed();
-                if let Some(p) = made {
-                    self.book_cmd(MENU_RENAME, p);
+            MENU_OUT => {
+                let Some((_, home)) = path.split_last() else { return };
+                let Some((i, up)) = home.split_last() else { return };
+                if books::relocate(list, std::slice::from_ref(&path), up, i + 1).is_some() {
+                    self.books_changed();
                 }
             }
             MENU_FOLDER => {
-                let new = Bookmark { open: true, ..Bookmark::folder(tr!("New folder", "新しいフォルダー", "新建文件夹"), vec![]) };
+                let new = Bookmark::folder(tr!("New folder", "新しいフォルダー", "新建文件夹"), vec![]);
                 let made = match books::get(list, &path) {
-                    Some(b) if b.children.is_some() => {
-                        b.open = true;
-                        books::insert(list, &path, usize::MAX, new)
-                    }
+                    Some(b) if b.children.is_some() => books::insert(list, &path, usize::MAX, new),
                     Some(_) => books::insert(list, &path[..path.len() - 1], path[path.len() - 1] + 1, new),
                     None => books::insert(list, &[], usize::MAX, new),
                 };
@@ -3735,6 +3488,13 @@ impl App {
                 let path = std::mem::take(&mut self.renaming);
                 if let Some(b) = books::get(&mut self.store.bookmarks, &path) {
                     b.title = t;
+                    self.books_changed();
+                }
+            }
+            What::BookUrl(u) => {
+                let path = std::mem::take(&mut self.renaming);
+                if let Some(b) = books::get(&mut self.store.bookmarks, &path).filter(|b| b.children.is_none()) {
+                    b.url = u;
                     self.books_changed();
                 }
             }
@@ -4249,7 +4009,6 @@ impl App {
                 return tr!("No bookmarks were found.", "ブックマークが見つかりませんでした。", "没有找到书签。").into();
             }
             let all = books::pages(&v).len();
-            self.book_sel.clear();
             let r = match self.store.add_bookmarks(v) {
                 Ok((n, moved)) => trf!(
                     "Added {n} bookmarks.\nAlready there: {} ({moved} of them moved into folders)", "ブックマークを {n} 件追加しました。\nすでにあったもの: {} 件（うち {moved} 件をフォルダーへ移しました）", "已添加 {n} 个书签。\n已存在：{} 个（其中 {moved} 个已移入文件夹）",
@@ -4303,7 +4062,6 @@ impl App {
                 self.close_tab(id);
             }
             What::Book(u) => {
-                self.book_sel.clear();
                 self.store.toggle_bookmark(&u, "");
             }
             What::Hist(u) => {
@@ -4350,13 +4108,6 @@ impl App {
             Bookmarks => self.show_palette(Mode::Bookmarks, ""),
             BookmarkBar => {
                 self.marks = !self.marks;
-                self.want_icons();
-                self.grab = None;
-                self.save = true;
-                self.arrange();
-            }
-            BookmarkTree => {
-                self.books = !self.books;
                 self.want_icons();
                 self.grab = None;
                 self.save = true;
@@ -4554,7 +4305,6 @@ impl App {
                     return;
                 }
                 let (u, n, png) = (video::page(&t.url), t.name().to_string(), t.icon_png.clone());
-                self.book_sel.clear();
                 let on = self.store.toggle_bookmark(&u, &n);
                 if on {
                     self.icons.put(&u, &png);
@@ -4596,7 +4346,7 @@ impl App {
                     .tabs
                     .iter()
                     .filter(|t| {
-                        !self.layout.contains(t.id) && t.live().is_some() && !t.audio && !t.dirty && t.downloads == 0 && !self.kept(&t.url)
+                        !self.layout.contains(t.id) && t.live().is_some() && !t.audio && !t.dirty && t.downloads == 0 && !self.kept(&t.url) && !self.stays(t)
                     })
                     .map(|t| t.id)
                     .collect();
@@ -5047,13 +4797,6 @@ impl App {
                     if let Hit::Mark(i) = self.press {
                         self.grab = Some(Grab { paths: vec![vec![i]], from: (x, y), moved: false, to: None });
                         self.capture();
-                    } else if let Some(b) = a.books {
-                        if self.press == Hit::BookEdge {
-                            self.edge = Some(x - b.x);
-                            self.capture();
-                        } else if matches!(self.press, Hit::Book(_) | Hit::BookPane) {
-                            self.book_press(b, x, y);
-                        }
                     }
                     return;
                 } else if let Some((id, _)) = self.layout.rects(a.panes).into_iter().find(|(_, r)| r.contains(x, y)) {
@@ -5083,37 +4826,22 @@ impl App {
                 if self.addr.open && self.press != Hit::Address {
                     post(Ev::AddrClose);
                 }
-                if self.edge.take().is_some() {
+                if let Some(g) = self.grab.take().filter(|g| g.moved) {
                     self.press = Hit::None;
-                    self.save = true;
-                    self.redraw();
-                    return;
-                }
-                let band = self.band.take().is_some_and(|b| b.moved);
-                let grab = self.grab.take().filter(|g| g.moved);
-                if band || grab.is_some() {
-                    self.press = Hit::None;
-                    if let Some(Grab { paths, to: Some(t), .. }) = grab
-                        && let Some(new) = books::relocate(&mut self.store.bookmarks, &paths, &t.parent, t.at)
+                    if let Some(t) = g.to
+                        && books::relocate(&mut self.store.bookmarks, &g.paths, &t.parent, t.at).is_some()
                     {
                         self.books_changed();
-                        if new.len() > 1 {
-                            self.book_sel = new;
-                        }
                     }
                     self.redraw();
                     return;
-                }
-                if matches!(self.press, Hit::Book(_) | Hit::BookPane) && !self.book_sel.is_empty() {
-                    self.book_sel.clear();
-                    self.redraw();
                 }
                 let h = self.hit(x, y);
                 if std::mem::replace(&mut self.press, Hit::None) != h {
                     return;
                 }
                 match h {
-                    Hit::None | Hit::Tab(_) | Hit::Address | Hit::BookPane | Hit::BookEdge | Hit::MarkBar => return,
+                    Hit::None | Hit::Tab(_) | Hit::Address | Hit::MarkBar => return,
                     Hit::Mark(i) => {
                         self.mark_click(i, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here });
                         if self.store.bookmarks.get(i).is_some_and(|b| b.children.is_some()) {
@@ -5122,7 +4850,7 @@ impl App {
                     }
                     Hit::MarkMore => {
                         let n = self.areas().marks.map_or(0, |b| self.mark_rects(b).0.len());
-                        return self.mark_menu(self.links(&self.store.bookmarks[n..]), None);
+                        return self.mark_menu(self.links(&self.store.bookmarks[n..], &[], n), None);
                     }
                     Hit::TabX(id) => self.close_tab(id),
                     Hit::Home => self.act(Action::TabNew),
@@ -5158,10 +4886,6 @@ impl App {
                     Hit::Warn(id, go) => return self.answer(id, go),
                     Hit::Site(id, i) => return self.site_click(id, i, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here }),
                     Hit::Books => self.act(Action::BookmarkBar),
-                    Hit::BookClose => self.act(Action::BookmarkTree),
-                    Hit::Book(i) => self.book_click(i, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here }),
-                    Hit::BookSearch => self.act(Action::Bookmarks),
-                    Hit::BookNew => self.book_cmd(MENU_FOLDER, vec![]),
                     Hit::Profile => self.act(Action::Profiles),
                     Hit::Menu => return self.show_menu(),
                     Hit::Min | Hit::Max | Hit::Close => unsafe {
@@ -5187,17 +4911,6 @@ impl App {
                 }
                 let h = if left && matches!(self.press, Hit::Tab(_)) { self.press } else { h };
                 self.book_drag(x, y, left);
-                if let Some(d) = self.edge {
-                    if left {
-                        let (w, cw) = (self.client().w, self.font.cw);
-                        let max = (w - 40 * cw).max(BOOKS_MIN * cw);
-                        self.books_w = Some((w - x + d).clamp(BOOKS_MIN * cw, max) as f32 / cw as f32);
-                        self.arrange();
-                    } else {
-                        self.edge = None;
-                    }
-                    self.redraw();
-                }
                 if self.hot != h {
                     self.hot = h;
                     self.redraw();
@@ -5224,6 +4937,7 @@ impl App {
                     self.book_menu(x, y);
                 }
             }
+            Ev::BookMenu(x, y, path) => self.book_menu_for(x, y, path),
             Ev::BookCmd(c, path) => self.book_cmd(c, path),
             Ev::SearchText(w, q) => {
                 if self.tab(w.0).is_some() {
@@ -5245,20 +4959,9 @@ impl App {
                     }
                     return;
                 }
-                if let Hit::Book(i) = self.hit(x, y) {
-                    if books::rows(&self.store.bookmarks).get(i).is_some_and(|r| r.item.children.is_none()) {
-                        self.book_click(i, How::Tab);
-                    }
-                    return;
-                }
                 if let Some(id) = self.tab_at(x, y) {
                     self.close_tab(id);
                 }
-            }
-            Ev::Wheel(d) if matches!(self.hot, Hit::Book(_) | Hit::BookPane) => {
-                self.book_scroll = if d > 0 { self.book_scroll.saturating_sub(3) } else { self.book_scroll + 3 };
-                self.clamp_books();
-                self.redraw();
             }
             Ev::Wheel(d) if self.cfg.general.tabs() == 1 && matches!(self.hot, Hit::Tab(_) | Hit::TabX(_) | Hit::TabR(_) | Hit::TabLeft | Hit::TabRight) => {
                 self.turn_tabs(if d > 0 { -1 } else { 1 });
@@ -5476,13 +5179,11 @@ impl App {
                 .tabs
                 .iter()
                 .filter(|t| !t.url.is_empty())
-                .map(|t| SavedTab { id: t.id, url: t.url.clone(), title: t.title.clone(), at: if t.at.0 == t.url { t.at.1 } else { 0 }, pinned: t.pinned, group: t.group })
+                .map(|t| SavedTab { id: t.id, url: t.url.clone(), title: t.title.clone(), at: if t.at.0 == t.url { t.at.1 } else { 0 }, pinned: t.pinned, stay: t.stay, group: t.group })
                 .collect(),
             layout,
             focus: self.focus,
-            books: self.books,
             marks: self.marks,
-            books_w: self.books_w,
             window: Some([r.left, r.top, r.right - r.left, r.bottom - r.top]),
             maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || wp.flags.contains(WPF_RESTORETOMAXIMIZED),
             keep: self.keep.clone(),
@@ -5836,6 +5537,8 @@ fn confirm_store(hwnd: HWND, r: Result<webstore::Fetched, String>) {
 
 unsafe fn add_links(menu: HMENU, list: Vec<MenuLink>, urls: &mut Vec<String>, bitmaps: &mut Vec<HBITMAP>) {
     for l in list {
+        let at = unsafe { GetMenuItemCount(Some(menu)) };
+        SPOTS.with_borrow_mut(|s| s.push((menu.0 as isize, at as usize, l.path)));
         let mut name: String = l.name.chars().take(50).collect();
         if l.name.chars().count() > 50 {
             name.push('…');
@@ -5876,13 +5579,22 @@ fn show_menu(hwnd: HWND, m: Menu) {
         }
         let mut urls = vec![];
         let mut bitmaps = vec![];
+        let both = if m.links.is_empty() { TPM_RIGHTBUTTON } else { TPM_LEFTBUTTON };
+        SPOT.take();
         add_links(menu, m.links, &mut urls, &mut bitmaps);
         let mut p = m.at;
         let _ = ClientToScreen(hwnd, &mut p);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hwnd, None).0 as u32;
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | both, p.x, p.y, None, hwnd, None).0 as u32;
         let _ = DestroyMenu(menu);
         for b in bitmaps {
             let _ = DeleteObject(b.into());
+        }
+        SPOTS.take();
+        if let Some(path) = SPOT.take() {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(hwnd, &mut p);
+            return post(Ev::BookMenu(p.x, p.y, path));
         }
         if cmd >= MENU_LINKS {
             if let Some(u) = urls.into_iter().nth((cmd - MENU_LINKS) as usize) {
@@ -5974,6 +5686,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_PICK => {
                 if let Some(p) = pick_file(hwnd) {
                     post(Ev::Import(p));
+                }
+                return LRESULT(0);
+            }
+            WM_MENURBUTTONUP => {
+                let path = SPOTS.with_borrow(|s| s.iter().find(|s| (s.0, s.1) == (lp.0, wp.0)).map(|s| s.2.clone()));
+                if path.is_some() {
+                    SPOT.set(path);
+                    let _ = EndMenu();
                 }
                 return LRESULT(0);
             }
@@ -6137,16 +5857,6 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         return LRESULT(0);
                     }
                     _ => {}
-                }
-            }
-            WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
-                let mut p = POINT::default();
-                let _ = GetCursorPos(&mut p);
-                let _ = ScreenToClient(hwnd, &mut p);
-                let edge = with(hwnd, |a| a.hit(p.x, p.y) == Hit::BookEdge).unwrap_or(false);
-                if edge && let Ok(c) = LoadCursorW(None, IDC_SIZEWE) {
-                    SetCursor(Some(c));
-                    return LRESULT(1);
                 }
             }
             WM_MOUSEMOVE => {

@@ -34,6 +34,7 @@ pub enum Mode {
     Extensions,
     Downloads,
     Rename,
+    BookUrl,
     Engines,
     Startup,
     ConfirmClear,
@@ -59,6 +60,7 @@ impl Mode {
             Mode::Extensions => tr!("Extensions", "拡張機能", "扩展程序"),
             Mode::Downloads => tr!("Downloads", "ダウンロード", "下载"),
             Mode::Rename => tr!("Name", "名前", "名称"),
+            Mode::BookUrl => tr!("Link", "リンク", "链接"),
             Mode::ConfirmLogins => tr!("Delete all imported passwords? This cannot be undone", "インポートしたパスワードをすべて削除しますか？ 元に戻せません", "要删除全部导入的密码吗？此操作无法撤销"),
             Mode::ConfirmClear => tr!("Clear all browsing history? This cannot be undone", "閲覧履歴の一覧をすべて消しますか？ 元に戻せません", "要清除全部浏览记录吗？此操作无法撤销"),
         }
@@ -86,6 +88,7 @@ pub enum What {
     Engine(String, String),
     Startup(crate::store::Startup),
     Rename(String),
+    BookUrl(String),
     Theme(String),
     Font(String),
     ClearLogins,
@@ -493,6 +496,10 @@ impl Palette {
             }
             Mode::Rename if q.is_empty() => vec![],
             Mode::Rename => vec![Item { what: What::Rename(q.into()), tag: "", title: trf!("Rename to “{q}”", "「{q}」にする", "改为“{q}”"), sub: String::new() }],
+            Mode::BookUrl => crate::search::as_url(q)
+                .map(|u| Item { title: trf!("Change link to “{u}”", "リンクを「{u}」にする", "将链接改为“{u}”"), what: What::BookUrl(u), tag: "", sub: String::new() })
+                .into_iter()
+                .collect(),
             Mode::ConfirmLogins => vec![
                 Item { what: What::Cancel, tag: "", title: tr!("Cancel", "やめる", "取消").into(), sub: String::new() },
                 Item { what: What::ClearLogins, tag: "", title: tr!("Delete all", "すべて消す", "全部删除").into(), sub: String::new() },
@@ -576,6 +583,7 @@ impl Palette {
         if self.items.is_empty() {
             let s = match (self.mode, &self.links) {
                 (Mode::Links, None) => tr!("Reading links", "リンクを読み取っています", "正在读取链接"),
+                (Mode::BookUrl, _) => tr!("Enter a web address", "URLを入力してください", "请输入网址"),
                 _ => tr!("No matches", "一致するものがありません", "没有匹配项"),
             };
             p.text(row(2), s, c.dim);
@@ -588,7 +596,7 @@ impl Palette {
             Mode::Profiles => tr!("Enter open   Type a name to create another   Esc close", "Enter 開く   別の名前で作るときは入力   Esc 閉じる", "Enter 打开   输入名称可新建   Esc 关闭"),
             Mode::Themes | Mode::Fonts => tr!("↑↓ preview   Enter apply   Esc undo", "↑↓ 試す   Enter 決める   Esc 元に戻す", "↑↓ 预览   Enter 确定   Esc 还原"),
             Mode::Engines | Mode::Startup => tr!("Enter select   Esc close", "Enter 決める   Esc 閉じる", "Enter 确定   Esc 关闭"),
-            Mode::Rename => tr!("Enter select   Esc cancel", "Enter 決める   Esc やめる", "Enter 确定   Esc 取消"),
+            Mode::Rename | Mode::BookUrl => tr!("Enter select   Esc cancel", "Enter 決める   Esc やめる", "Enter 确定   Esc 取消"),
             Mode::Commands => tr!("Enter run   Esc close", "Enter 実行   Esc 閉じる", "Enter 执行   Esc 关闭"),
             Mode::Tabs => tr!("Enter switch   Ctrl+Delete close tab   Esc close", "Enter 切り替え   Ctrl+Delete タブを閉じる   Esc 閉じる", "Enter 切换   Ctrl+Delete 关闭标签页   Esc 关闭"),
             Mode::Bookmarks | Mode::History => tr!("Enter open   Ctrl+Enter new tab   Alt+Enter split   Ctrl+Delete delete", "Enter 開く   Ctrl+Enter 新しいタブ   Alt+Enter 分割   Ctrl+Delete 削除", "Enter 打开   Ctrl+Enter 新标签页   Alt+Enter 分屏   Ctrl+Delete 删除"),
