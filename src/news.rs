@@ -27,6 +27,7 @@ pub const NOTES: &[Note] = &[
         ["Press Ctrl+Shift+O to manage bookmarks: search, move, rename, sort and delete them in one place. It replaces the list on the right side", "Ctrl+Shift+O でブックマークの管理画面が開きます。検索・移動・名前の変更・並べ替え・削除をまとめてできます。右側に出る一覧はなくしました", "按 Ctrl+Shift+O 打开书签管理，可集中搜索、移动、重命名、排序和删除。原右侧的书签列表已移除"],
         ["Bookmarks and folders inside a folder of the bookmarks bar can be dragged", "ブックマークバーのフォルダーを開いた中でも、ブックマークやフォルダーをドラッグで動かせます", "在书签栏的文件夹中，也可以拖动书签和文件夹"],
         ["Import bookmarks was added to the … menu under Bookmarks and history", "「…」の「ブックマークと履歴」に「ブックマークをインポート」を足しました", "“…”菜单的“书签和浏览记录”中新增“导入书签”"],
+        ["Translate selected text by right-clicking it, or a whole page with Ctrl+Shift+X. The text is sent to Google Translate", "選んだ文字を右クリックすると翻訳できます。ページ全体は Ctrl+Shift+X で訳せます。文字は Google 翻訳に送られます", "右键点击所选文字即可翻译，按 Ctrl+Shift+X 可翻译整个网页。文字会发送至 Google 翻译"],
         ["Closing a window or tab asks first if that would stop a download", "ウィンドウやタブを閉じるとダウンロードが止まるときは、閉じる前に確認します", "关闭窗口或标签页会中断下载时，会先询问"],
         ["If HyperDownload is installed, downloads are sent to it. If it cannot take one, Kanso downloads the file itself", "HyperDownload が入っていれば、ダウンロードを渡します。渡せないときは、これまでどおり Kanso が保存します", "如已安装 HyperDownload，下载会交给它处理。无法交给它时，由 Kanso 自行下载"],
         ["A Windows notification appears when a new version of Kanso has been installed", "Kanso の新しい版が入ると、Windows の通知でお知らせします", "Kanso 新版本安装后，会显示 Windows 通知"],

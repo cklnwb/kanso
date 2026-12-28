@@ -213,6 +213,14 @@ fn offline() -> &'static str {
 }
 
 unsafe fn get(url: &str, max: usize) -> Result<Vec<u8>, &'static str> {
+    match unsafe { send(url, None, max) }? {
+        (200, b) => Ok(b),
+        (404, _) => Err(tr!("No published version was found", "配っている版が見つかりませんでした", "找不到已发布的版本")),
+        _ => Err(tr!("The download server refused the request. Try again later", "配っている場所から断られました。時間をおいて試してください", "下载服务器拒绝了请求。请稍后再试")),
+    }
+}
+
+pub unsafe fn send(url: &str, body: Option<&[u8]>, max: usize) -> Result<(u32, Vec<u8>), &'static str> {
     let off = |_| offline();
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
@@ -230,8 +238,10 @@ unsafe fn get(url: &str, max: usize) -> Result<Vec<u8>, &'static str> {
         let s = Net::new(WinHttpOpen(w!("Kanso"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         let _ = WinHttpSetTimeouts(s.0, 10_000, 10_000, 15_000, 30_000);
         let c = Net::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
-        let q = Net::new(WinHttpOpenRequest(c.0, w!("GET"), &path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), secure))?;
-        WinHttpSendRequest(q.0, None, None, 0, 0, 0).map_err(off)?;
+        let q = Net::new(WinHttpOpenRequest(c.0, if body.is_some() { w!("POST") } else { w!("GET") }, &path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), secure))?;
+        let kind: Vec<u16> = "Content-Type: application/x-www-form-urlencoded;charset=utf-8".encode_utf16().collect();
+        let size = body.map_or(0, |b| b.len() as u32);
+        WinHttpSendRequest(q.0, body.map(|_| &kind[..]), body.map(|b| b.as_ptr() as *const _), size, size, 0).map_err(off)?;
         WinHttpReceiveResponse(q.0, std::ptr::null_mut()).map_err(off)?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(
@@ -239,10 +249,8 @@ unsafe fn get(url: &str, max: usize) -> Result<Vec<u8>, &'static str> {
             Some(&mut code as *mut u32 as *mut _), &mut n, std::ptr::null_mut(),
         )
         .map_err(off)?;
-        match code {
-            200 => {}
-            404 => return Err(tr!("No published version was found", "配っている版が見つかりませんでした", "找不到已发布的版本")),
-            _ => return Err(tr!("The download server refused the request. Try again later", "配っている場所から断られました。時間をおいて試してください", "下载服务器拒绝了请求。请稍后再试")),
+        if code != 200 {
+            return Ok((code, vec![]));
         }
         let mut out = vec![];
         let mut buf = vec![0u8; 64 << 10];
@@ -250,7 +258,7 @@ unsafe fn get(url: &str, max: usize) -> Result<Vec<u8>, &'static str> {
             let mut n = 0;
             WinHttpReadData(q.0, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut n).map_err(off)?;
             if n == 0 {
-                return Ok(out);
+                return Ok((code, out));
             }
             out.extend_from_slice(&buf[..n as usize]);
             if out.len() > max {

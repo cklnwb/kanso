@@ -54,6 +54,8 @@ mod shelf;
 #[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
+mod translate;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod update;

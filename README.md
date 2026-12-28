@@ -48,7 +48,7 @@ From the left, the top row has the home button, back and forward (only when they
 
 - To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The reload button then moves from the tabs to the left end of that row. The bookmarks bar can be shown with either layout
 - Press the home button or `Ctrl+T` for the home page, then just type to search or enter a URL. It opens in a new tab. Home itself is always there and takes no space among the tabs, and its address bar is in the page instead of the top row
-- Select text on a page and right-click it to search for it in a new tab
+- Select text on a page and right-click it to search for it in a new tab or to translate it
 - `Ctrl+N` opens a new window. `Ctrl+Shift+N` opens a private window, marked in purple: history, searches, tabs and the download list are not saved, and sign-ins and cookies are deleted when all private windows are closed. Downloaded files and new bookmarks stay. Extensions and the ad blocker do not work in private windows
 - Tabs cannot be dragged between normal and private windows. Links from other apps always open in a normal window
 - Right-click a tab to reload it, pin it, put it in a group, close it or close the others
@@ -58,6 +58,14 @@ From the left, the top row has the home button, back and forward (only when they
 - Drag a tab out of the row to give it its own window, or drop it on the tabs of another window of the same profile. The page is not reloaded, so videos and unfinished text carry on
 - Closing one of several windows closes its tabs. `Ctrl+Shift+T` in another window brings them back
 - `F11` full screen also hides the tabs and the address bar
+
+## Translation
+
+- Select text on a page, right-click it and choose Translate. The result opens in a small window
+- `Ctrl+Shift+X`, or right-clicking an empty part of a page, translates the whole page. Do the same again to show the original. The tab stays translated while you move around the same site
+- The language is the one Kanso is shown in. Selected text that is already in that language is translated into English
+- **Text is sent to Google.** Kanso uses the free address of Google Translate, only for text or pages you choose to translate, and sends no cookies or page address. This also applies to private windows. The address is not an official service for apps, so it may refuse requests or stop working
+- Text inside images, embedded frames, text boxes and code is not translated
 
 ## Default browser
 
@@ -297,6 +305,8 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Switch or create a profile | `Ctrl+Shift+M` | `profiles` |
 | Fill in a saved password | `Ctrl+Shift+L` | `password_fill` |
 | Delete all imported passwords | None | `passwords_clear` |
+| Translate page, or show the original | `Ctrl+Shift+X` | `translate_page` |
+| Translate selected text | None | `translate_text` |
 | Copy URL | `Ctrl+Shift+C` | `copy_url` |
 | Open in the default browser | None | `open_external` |
 | Toggle full screen | `F11` | `fullscreen` |
@@ -345,6 +355,7 @@ This creates `target\release\kanso.exe`. The Visual C++ runtime is built in thro
 | `src/downloads.rs` | Download list |
 | `src/hyper.rs` | Sending downloads to HyperDownload |
 | `src/notify.rs` | Windows notifications |
+| `src/translate.rs`, `src/translate*.js` | Translating text and pages |
 | `src/layout.rs` | Split layout |
 | `src/secure.rs` | Unencrypted sites |
 | `src/search.rs` | Telling URLs from searches, filtering |

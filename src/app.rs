@@ -118,6 +118,11 @@ pub enum Ev {
     BookMenu(i32, i32, Vec<usize>),
     OpenMark(String, How),
     SearchText(Wid, String),
+    TranslateText(Wid, String),
+    TranslatePage(Wid),
+    TranslateFound(Wid, u32, String),
+    TranslateDone(Wid, u32, std::result::Result<String, &'static str>),
+    TranslateMore,
     Wheel(i32),
     FloatClick(TabId, bool),
     Tick,
@@ -162,7 +167,8 @@ impl Ev {
             Controller(w, _) | NavStart(w) | Plain(w, ..) | Probed(w, ..) | NavDone(w, _) | Source(w, _) | Title(w, _) | Audio(w, _)
             | Zoom(w, _) | Favicon(w, ..) | NewWindow(w, ..) | CloseRequested(w) | PageFullscreen(w, _) | PageFocused(w) | Dirty(w)
             | Video(w, ..) | Prepared(w) | ReadAt(w, ..) | StoreAdd(w) | StoreRemove(w) | Download(w, _) | Suspended(w, _)
-            | Crashed(w, _) | Links(w, _) | SearchText(w, _) => Some(w.0).filter(|_| *w != HELPER),
+            | Crashed(w, _) | Links(w, _) | SearchText(w, _) | TranslateText(w, _)
+            | TranslatePage(w) | TranslateFound(w, ..) | TranslateDone(w, ..) => Some(w.0).filter(|_| *w != HELPER),
             _ => None,
         }
     }
@@ -210,6 +216,7 @@ const WM_UPDATE: u32 = WM_APP + 11;
 const WM_SHUT: u32 = WM_APP + 12;
 pub const WM_HYPER: u32 = WM_APP + 13;
 const WM_NOTIFY_CLICK: u32 = WM_APP + 14;
+const WM_TRANSLATE: u32 = WM_APP + 15;
 const TIMER: usize = 1;
 const SECRET: [u8; 3] = [0x5F, 0x4B, 0x8B];
 const FOCUS_TIMER: usize = 2;
@@ -679,6 +686,7 @@ const SITES: usize = 8;
 const TAB_MENU: usize = 25;
 const COVER_TIMER: usize = 3;
 const LOAD_TIMER: usize = 4;
+const TRANSLATE_TIMER: usize = 5;
 const LOAD_GIVE: u32 = 1000;
 
 #[derive(Default)]
@@ -717,6 +725,19 @@ struct Tab {
     pinned: bool,
     stay: bool,
     group: u32,
+    translate: Option<Translate>,
+}
+
+struct Translate {
+    site: String,
+    turn: u32,
+    busy: bool,
+    told: bool,
+}
+
+fn site_of(url: &str) -> String {
+    let h = search::host(url);
+    h.strip_prefix("www.").unwrap_or(h).to_string()
 }
 
 impl Tab {
@@ -724,7 +745,7 @@ impl Tab {
         Tab {
             id, generation: 0, url, title, page: Page::None, pending: None, loading: false, suspended: false,
             suspending: false, audio: false, dirty: false, downloads: 0, zoom: 1.0, icon: None, icon_png: vec![],
-            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0), pinned: false, stay: false, group: 0,
+            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0), pinned: false, stay: false, group: 0, translate: None,
         }
     }
     fn wid(&self) -> Wid {
@@ -4020,6 +4041,48 @@ impl App {
         }
     }
 
+    fn translate_page(&mut self, w: Wid) {
+        let Some(t) = self.cur(w) else { return };
+        let web = t.url.starts_with("http://") || t.url.starts_with("https://") || t.url.starts_with("file://");
+        let Some((_, wv)) = t.live().filter(|_| web) else {
+            return self.say(tr!("Available while a web page is open", "ページを開いているときに使えます", "打开网页时可用"));
+        };
+        if t.translate.is_some() {
+            web::run_script(wv, crate::translate::BACK_SCRIPT, |_| {});
+            t.translate = None;
+            crate::translate::set_on(w.0, false);
+            return self.say(tr!("Showing the original page", "元の言葉に戻しました", "已显示原文"));
+        }
+        t.translate = Some(crate::app::Translate { site: site_of(&t.url), turn: crate::translate::next_turn(), busy: false, told: false });
+        crate::translate::set_on(w.0, true);
+        self.say(tr!("Translating…", "翻訳中…", "正在翻译…"));
+        self.translate_more();
+    }
+
+    fn translate_more(&mut self) {
+        if !self.tabs.iter().any(|t| t.translate.is_some()) {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TRANSLATE_TIMER);
+            }
+            return;
+        }
+        unsafe { SetTimer(Some(self.hwnd), TRANSLATE_TIMER, 800, None) };
+        if self.minimized || self.covered {
+            return;
+        }
+        for t in &mut self.tabs {
+            if t.hidden.is_some() || t.suspended {
+                continue;
+            }
+            let w = t.wid();
+            let Page::Live { wv, .. } = &t.page else { continue };
+            let Some(n) = t.translate.as_mut().filter(|n| !n.busy) else { continue };
+            n.busy = true;
+            let turn = n.turn;
+            web::run_script(wv, &crate::translate::collect_script(), move |j| post_tab(w.0, Ev::TranslateFound(w, turn, j)));
+        }
+    }
+
     fn show_news(&self, notes: &'static [news::Note]) {
         let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
         news::open(self.hwnd, notes, self.colors, font);
@@ -4388,6 +4451,17 @@ impl App {
                 }
                 self.say(if on { tr!("Bookmark added", "ブックマークに追加しました", "已添加书签") } else { tr!("Bookmark removed", "ブックマークを解除しました", "已移除书签") });
             }
+            Translate => {
+                let w = self.focused().wid();
+                self.translate_page(w);
+            }
+            TranslateText => {
+                let t = self.focused();
+                let w = t.wid();
+                if let Some((_, wv)) = t.live() {
+                    web::run_script(wv, "String(getSelection())", move |j| post(Ev::TranslateText(w, serde_json::from_str(&j).unwrap_or_default())));
+                }
+            }
             CopyUrl => {
                 let u = video::page(&self.focused().url);
                 if !u.is_empty() {
@@ -4513,6 +4587,9 @@ impl App {
                     t.dirty = false;
                     t.recorded.clear();
                     (t.warn, t.probing) = (None, None);
+                    if let Some(n) = &mut t.translate {
+                        (n.turn, n.busy) = (crate::translate::next_turn(), false);
+                    }
                 }
                 if hidden {
                     self.arrange();
@@ -4541,6 +4618,10 @@ impl App {
                     self.give_gap = GIVE_GAP;
                 }
                 if let Some(t) = self.cur(w) {
+                    if t.translate.as_ref().is_some_and(|n| n.site != site_of(&u)) {
+                        t.translate = None;
+                        crate::translate::set_on(w.0, false);
+                    }
                     t.url = u;
                     t.settle = Some(Instant::now());
                     self.save = true;
@@ -4853,6 +4934,7 @@ impl App {
                     if fg == self.hwnd && !self.pal.open {
                         settings::close();
                         news::close();
+                        crate::translate::close();
                         shelf::close();
                     }
                     self.check_covered();
@@ -5030,6 +5112,60 @@ impl App {
                     self.focus_pane(w.0);
                 }
                 self.open(search::search_url(&self.cfg.general.search, &q), How::Tab);
+            }
+            Ev::TranslateText(_, s) => {
+                if s.trim().is_empty() {
+                    return self.say(tr!("Select text on the page first", "先に、ページの文字を選んでください", "请先选择网页中的文字"));
+                }
+                let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+                crate::translate::open(self.hwnd, &s, self.colors, font, WM_TRANSLATE);
+            }
+            Ev::TranslatePage(w) => self.translate_page(w),
+            Ev::TranslateMore => self.translate_more(),
+            Ev::TranslateFound(w, turn, j) => {
+                let hwnd = self.hwnd;
+                let Some(t) = self.cur(w) else { return };
+                let loading = t.loading;
+                let Some(n) = t.translate.as_mut().filter(|n| n.turn == turn) else { return };
+                match crate::translate::found(&j).filter(|f| !f.is_empty()) {
+                    Some(f) => crate::translate::page(w, turn, f, hwnd, WM_TRANSLATE),
+                    None => {
+                        n.busy = false;
+                        if !n.told && !loading {
+                            n.told = true;
+                            self.say(tr!("There is no text to translate here", "ここには訳す文字がありません", "此处没有可翻译的文字"));
+                        }
+                    }
+                }
+            }
+            Ev::TranslateDone(w, turn, a) => {
+                let Some(t) = self.cur(w) else { return };
+                if t.translate.as_ref().is_none_or(|n| n.turn != turn) {
+                    return;
+                }
+                match a {
+                    Ok(js) => {
+                        if let Some((_, wv)) = t.live() {
+                            web::run_script(wv, &js, |_| {});
+                        }
+                        let first = t.translate.as_mut().is_some_and(|n| {
+                            n.busy = false;
+                            !std::mem::replace(&mut n.told, true)
+                        });
+                        if first {
+                            self.say(tr!("Translated by Google. Do the same again to show the original", "Google 翻訳で訳しました。同じ操作で元に戻ります", "已由 Google 翻译。再次操作可显示原文"));
+                        }
+                        self.translate_more();
+                    }
+                    Err(e) => {
+                        if let Some((_, wv)) = t.live() {
+                            web::run_script(wv, crate::translate::BACK_SCRIPT, |_| {});
+                        }
+                        t.translate = None;
+                        crate::translate::set_on(w.0, false);
+                        self.say(e);
+                    }
+                }
             }
             Ev::OpenMark(u, how) => {
                 self.open(u, how);
@@ -5454,7 +5590,7 @@ fn private_bytes(pid: u32) -> Option<u64> {
     }
 }
 
-fn copy(hwnd: HWND, s: &str) -> bool {
+pub fn copy(hwnd: HWND, s: &str) -> bool {
     let w = wide(s);
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {
@@ -5825,6 +5961,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 return LRESULT(0);
             }
+            WM_TRANSLATE => {
+                for (w, turn, a) in crate::translate::finish() {
+                    post_tab(w.0, Ev::TranslateDone(w, turn, a));
+                }
+                return LRESULT(0);
+            }
             WM_HYPER => {
                 crate::hyper::finish();
                 return LRESULT(0);
@@ -5910,6 +6052,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_SETFOCUS => post(Ev::Activated(true)),
             WM_TIMER if wp.0 == FOCUS_TIMER => post(Ev::Activated(true)),
             WM_TIMER if wp.0 == COVER_TIMER => post(Ev::Cover),
+            WM_TIMER if wp.0 == TRANSLATE_TIMER => post(Ev::TranslateMore),
             WM_TIMER if wp.0 == LOAD_TIMER => post(Ev::LoadTick),
             WM_TIMER => post(Ev::Tick),
             WM_DPICHANGED => {

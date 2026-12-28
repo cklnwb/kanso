@@ -463,30 +463,52 @@ fn read_all(s: &windows::Win32::System::Com::IStream) -> Vec<u8> {
 fn add_search(id: Wid, wv: &ICoreWebView2, a: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<()> {
     unsafe {
         let target = a.ContextMenuTarget()?;
+        let env: ICoreWebView2Environment9 = wv.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
+        let list = a.MenuItems()?;
+        let make = |label: String, ev: Box<dyn Fn() -> Ev>| -> Result<ICoreWebView2ContextMenuItem> {
+            let item = env.CreateContextMenuItem(&HSTRING::from(label), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND)?;
+            let mut t = 0;
+            item.add_CustomItemSelected(
+                &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                    post(ev());
+                    Ok(())
+                })),
+                &mut t,
+            )?;
+            Ok(item)
+        };
+        let find = |name: &str| {
+            let mut n = 0;
+            let _ = list.Count(&mut n);
+            (0..n).find(|i| list.GetValueAtIndex(*i).is_ok_and(|m| take(|p| m.Name(p)) == name))
+        };
+        let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND::default();
+        target.Kind(&mut kind)?;
+        if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE && !flag(|b| target.IsEditable(b)) {
+            let label = if crate::translate::is_on(id.0) {
+                tr!("Show the original page", "元の言葉に戻す", "显示原文")
+            } else {
+                tr!("Translate this page", "このページを翻訳する", "翻译此网页")
+            };
+            let item = make(label.into(), Box::new(move || Ev::TranslatePage(id)))?;
+            list.InsertValueAtIndex(find("reload").map_or(0, |i| i + 1), &item)?;
+        }
         if !flag(|b| target.HasSelection(b)) {
             return Ok(());
         }
-        let text = search::selected(&take(|p| target.SelectionText(p)));
+        let full = take(|p| target.SelectionText(p));
+        let text = search::selected(&full);
         if text.is_empty() {
             return Ok(());
         }
-        let env: ICoreWebView2Environment9 = wv.cast::<ICoreWebView2_2>()?.Environment()?.cast()?;
         let short = search::shorten(&text, 20).replace('&', "&&");
         let label = trf!("Search for “{short}”", "「{short}」を検索する", "搜索“{short}”");
-        let item = env.CreateContextMenuItem(&HSTRING::from(label), None, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND)?;
-        let mut t = 0;
-        item.add_CustomItemSelected(
-            &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
-                post(Ev::SearchText(id, text.clone()));
-                Ok(())
-            })),
-            &mut t,
-        )?;
-        let list = a.MenuItems()?;
-        let mut n = 0;
-        list.Count(&mut n)?;
-        let copy = (0..n).find(|i| list.GetValueAtIndex(*i).is_ok_and(|m| take(|p| m.Name(p)) == "copy"));
-        list.InsertValueAtIndex(copy.map_or(0, |i| i + 1), &item)
+        let item = make(label, Box::new(move || Ev::SearchText(id, text.clone())))?;
+        let at = find("copy").map_or(0, |i| i + 1);
+        list.InsertValueAtIndex(at, &item)?;
+        let label = trf!("Translate “{short}”", "「{short}」を翻訳する", "翻译“{short}”");
+        let item = make(label, Box::new(move || Ev::TranslateText(id, full.clone())))?;
+        list.InsertValueAtIndex(at + 1, &item)
     }
 }
 

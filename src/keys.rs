@@ -82,6 +82,8 @@ actions! {
     Profiles "profiles" "Ctrl+Shift+M" ["Switch or create a profile", "プロファイルを切り替える・作る", "切换或新建用户配置"]
     PasswordFill "password_fill" "Ctrl+Shift+L" ["Fill in a saved password", "保存したパスワードを入力する", "填入已保存的密码"]
     PasswordsClear "passwords_clear" "" ["Delete all imported passwords", "インポートしたパスワードをすべて削除", "删除全部导入的密码"]
+    Translate "translate_page" "Ctrl+Shift+X" ["Translate page, or show the original", "ページを翻訳する・元に戻す", "翻译网页或显示原文"]
+    TranslateText "translate_text" "" ["Translate selected text", "選択した文字を翻訳する", "翻译所选文字"]
     CopyUrl "copy_url" "Ctrl+Shift+C" ["Copy URL", "URLをコピーする", "复制网址"]
     External "open_external" "" ["Open in the default browser", "既定のブラウザで開く", "用默认浏览器打开"]
     Fullscreen "fullscreen" "F11" ["Toggle full screen", "全画面表示を切り替える", "切换全屏"]
@@ -95,7 +97,7 @@ pub const GROUPS: [(Text, Text, &[Action]); 7] = {
     [
         (["Settings", "設定", "设置"], ["Appearance, search, startup, privacy, memory", "外観・一般・セキュリティ・メモリ", "外观、搜索、启动、安全、内存"], &[Settings]),
         (["Tabs", "タブ", "标签页"], ["Open, close, reopen, search", "開く・閉じる・開き直す・探す", "打开、关闭、重新打开、搜索"], &[TabNew, WindowNew, WindowSecret, TabClose, TabReopen, Tabs, TabNext, TabPrev, TabPin, TabGroup, TabKeep, FreeMemory]),
-        (["Page", "ページ", "页面"], ["Reload, downloads, copy URL, full screen", "再読み込み・ダウンロード・URLのコピー・全画面", "重新加载、下载、复制网址、全屏"], &[Open, Back, Forward, Reload, VideoOnly, Links, Downloads, CopyUrl, External, Fullscreen, DevTools]),
+        (["Page", "ページ", "页面"], ["Reload, downloads, copy URL, full screen", "再読み込み・ダウンロード・URLのコピー・全画面", "重新加载、下载、复制网址、全屏"], &[Open, Back, Forward, Reload, VideoOnly, Links, Translate, TranslateText, Downloads, CopyUrl, External, Fullscreen, DevTools]),
         (["Bookmarks and history", "ブックマークと履歴", "书签和浏览记录"], ["Add, organize, import, search, clear", "追加・整理・インポート・検索・消去", "添加、整理、导入、搜索、清除"], &[BookmarkToggle, BookmarkBar, BookmarkManage, BookmarkImport, Bookmarks, History, HistoryClear]),
         (
             ["Split view", "画面の分割", "分屏"], ["Show pages side by side", "左右や上下に並べて表示", "左右或上下并排显示"],
