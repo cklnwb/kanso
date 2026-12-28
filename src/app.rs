@@ -1277,7 +1277,6 @@ impl App {
                 keys,
             };
             app.settle();
-            app.unfold(focus);
             Ok(app)
         }
     }
@@ -1454,7 +1453,7 @@ impl App {
                 let w = if g.name.is_empty() { lh } else { (text_width(&self.bar, &g.name) + 2 * self.bar.cw).min(lh * 6) };
                 marks.push((g.id, list.len(), w + self.bar.cw / 2));
             }
-            if g.is_none_or(|g| !g.shut) {
+            if self.in_row(t) {
                 list.push(t);
             }
         }
@@ -1784,7 +1783,11 @@ impl App {
     }
 
     fn shown(&self) -> impl Iterator<Item = &Tab> {
-        self.listed().filter(|t| self.group(t.group).is_none_or(|g| !g.shut))
+        self.listed().filter(|t| self.in_row(t))
+    }
+
+    fn in_row(&self, t: &Tab) -> bool {
+        self.layout.contains(t.id) || self.group(t.group).is_none_or(|g| !g.shut)
     }
 
     fn group(&self, id: u32) -> Option<&Group> {
@@ -1804,13 +1807,6 @@ impl App {
         }
     }
 
-    fn unfold(&mut self, id: TabId) {
-        let g = self.tab(id).map_or(0, |t| t.group);
-        if let Some(o) = self.groups.iter_mut().find(|o| o.id == g) {
-            o.shut = false;
-        }
-    }
-
     fn pin(&mut self, id: TabId) {
         let Some(t) = self.tab_mut(id).filter(|t| !t.blank()) else { return };
         t.pinned = !t.pinned;
@@ -1825,9 +1821,6 @@ impl App {
         let last = self.tabs.iter().rposition(|t| g != 0 && t.group == g);
         self.tabs.insert(last.map_or(i, |l| l + 1), t);
         self.settle();
-        if id == self.focus {
-            self.unfold(id);
-        }
         self.save = true;
     }
 
@@ -1858,13 +1851,8 @@ impl App {
     }
 
     fn fold(&mut self, id: u32) {
-        let Some(g) = self.group(id) else { return };
-        let shut = !g.shut;
-        if shut {
-            self.leave_group(id);
-        }
         if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
-            g.shut = shut;
+            g.shut = !g.shut;
         }
         self.save = true;
     }
@@ -2028,7 +2016,6 @@ impl App {
             self.addr_left = false;
         }
         self.focus = id;
-        self.unfold(id);
         if id == self.home {
             self.load_sites();
         }
@@ -2637,7 +2624,7 @@ impl App {
                     p.text(Rc4 { x: q.x + cw / 2, w: q.w - cw, ..q }, &g.name, groups::INK);
                 }
             }
-            if !g.shut {
+            if row.tabs.iter().any(|t| self.tab(t.0).is_some_and(|t| t.group == *id)) {
                 under(*r, g);
             }
         }

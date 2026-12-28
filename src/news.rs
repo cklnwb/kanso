@@ -20,7 +20,7 @@ pub const NOTES: &[Note] = &[
         ["Ctrl+N opens a new window, and Ctrl+Shift+N a private window that leaves no history", "Ctrl+N で新しいウィンドウ、Ctrl+Shift+N で履歴を残さないシークレットウィンドウを開けます", "按 Ctrl+N 打开新窗口，按 Ctrl+Shift+N 打开不留记录的无痕窗口"],
         ["Right-click a tab for a menu: reload, pin, group, close and close other tabs", "タブを右クリックするとメニューが出ます。再読み込み・ピン留め・グループ・閉じる・ほかのタブを閉じる が選べます", "右键点击标签页会显示菜单，可重新加载、固定、分组、关闭或关闭其他标签页"],
         ["Pinned tabs show only their icon, next to the home button, and are always reopened at the next start", "ピン留めしたタブは、ホームボタンの右にアイコンだけで並びます。次に起動したときも必ず残ります", "固定的标签页仅显示图标，排在主页按钮右侧，下次启动时始终保留"],
-        ["Tab groups with a name and a color. Click the group name to hide or show its tabs", "タブをグループにまとめて、名前と色を付けられます。グループの名前を押すと、中のタブを隠したり出したりできます", "可将标签页分组并设置名称和颜色。点击分组名称可收起或展开其中的标签页"],
+        ["Tab groups with a name and a color. Click the group name to hide or show its tabs. The tab you are viewing stays", "タブをグループにまとめて、名前と色を付けられます。グループの名前を押すと、中のタブを隠したり出したりできます。今見ているタブは残ります", "可将标签页分组并设置名称和颜色。点击分组名称可收起或展开其中的标签页，正在查看的标签页会保留"],
         ["The first start asks whether to make Kanso the default browser", "最初に開いたときに、既定のブラウザにするかどうかを聞きます", "首次启动时会询问是否设为默认浏览器"],
         ["YouTube videos wait for you to press play when a tab is opened or Kanso starts", "YouTubeの動画は、タブを開いたときも起動し直したときも、再生を押すまで始まりません", "打开标签页或重新启动时，YouTube 视频会等您按下播放才开始"],
         ["YouTube's theater mode is remembered after Kanso is closed", "YouTubeのシアターモードを、Kansoを閉じても覚えています", "关闭 Kanso 后仍会记住 YouTube 的影院模式"],
