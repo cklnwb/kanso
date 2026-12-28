@@ -83,6 +83,7 @@ pub enum Ev {
     StoreDone(Option<(PathBuf, String)>, String),
     Download(Wid, i32),
     DownloadNew(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation, bool),
+    DownloadHanded(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation),
     Suspended(Wid, bool),
     Crashed(Wid, bool),
     Links(Wid, String),
@@ -168,7 +169,7 @@ impl Ev {
 
     fn anywhere(&self) -> bool {
         use Ev::*;
-        matches!(self, Controller(..) | EnvReady(_) | IconsReady | StoreDone(..) | DownloadNew(..) | ExtAdded(..) | ExtRemoved(..) | AdBlockReady(_))
+        matches!(self, Controller(..) | EnvReady(_) | IconsReady | StoreDone(..) | DownloadNew(..) | DownloadHanded(_) | ExtAdded(..) | ExtRemoved(..) | AdBlockReady(_))
     }
 
     fn quiet(&self) -> bool {
@@ -207,6 +208,8 @@ const WM_PROBE: u32 = WM_APP + 9;
 const WM_DRAG: u32 = WM_APP + 10;
 const WM_UPDATE: u32 = WM_APP + 11;
 const WM_SHUT: u32 = WM_APP + 12;
+pub const WM_HYPER: u32 = WM_APP + 13;
+const WM_NOTIFY_CLICK: u32 = WM_APP + 14;
 const TIMER: usize = 1;
 const SECRET: [u8; 3] = [0x5F, 0x4B, 0x8B];
 const FOCUS_TIMER: usize = 2;
@@ -244,6 +247,10 @@ fn wake() {
     unsafe {
         let _ = PostMessageW(Some(MAIN.get()), WM_QUEUE, WPARAM(0), LPARAM(0));
     }
+}
+
+pub fn main_window() -> HWND {
+    MAIN.get()
 }
 
 fn next_id() -> TabId {
@@ -4695,6 +4702,13 @@ impl App {
                 self.redraw();
                 self.refresh_downloads();
             }
+            Ev::DownloadHanded(op) => {
+                if let Some(n) = self.downloads.hand_off(&op) {
+                    self.say(&trf!("Sent to HyperDownload: {n}", "HyperDownload に渡しました: {n}", "已交给 HyperDownload：{n}"));
+                }
+                self.redraw();
+                self.refresh_downloads();
+            }
             Ev::Suspended(w, ok) => {
                 if ok {
                     self.give_gap = GIVE_GAP;
@@ -5050,6 +5064,7 @@ impl App {
                 self.redraw();
             }
             Ev::Tick => {
+                crate::hyper::finish();
                 self.check_covered();
                 self.measure_ram();
                 self.manage_memory();
@@ -5059,6 +5074,8 @@ impl App {
                 }
                 update::tick(self.cfg.general.auto_update, self.hwnd, WM_UPDATE);
                 if let Some(v) = update::news() {
+                    let (title, text) = (trf!("Kanso {v} is available", "Kanso {v} が出ました", "Kanso {v} 已发布"), tr!("It is already installed. Close all Kanso windows and reopen to use it.", "もう入れてあります。Kanso をすべて閉じて開き直すと使えます。", "已安装完成。关闭所有 Kanso 窗口后重新打开即可使用。"));
+                    crate::notify::show(self.hwnd, &title, text, WM_NOTIFY_CLICK);
                     self.say(&trf!("Kanso {v} is installed. It starts the next time you open Kanso", "Kanso {v} を入れました。次に開いたときに変わります", "已安装 Kanso {v}，下次打开时生效"));
                 }
                 if !self.minimized && !self.covered {
@@ -5798,6 +5815,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 return LRESULT(0);
             }
+            WM_NOTIFY_CLICK => {
+                if crate::notify::clicked(lp) {
+                    crate::notify::hide(hwnd);
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_HYPER => {
+                crate::hyper::finish();
+                return LRESULT(0);
+            }
             WM_SHUT => {
                 let asked = with(hwnd, |a| {
                     let ids = std::mem::take(&mut a.shut);
@@ -5998,6 +6029,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                crate::notify::hide(hwnd);
                 taskbar::release(hwnd);
                 WINDOWS.set(WINDOWS.get().saturating_sub(1));
                 if WINDOWS.get() == 0 {

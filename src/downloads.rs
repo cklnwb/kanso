@@ -92,6 +92,13 @@ impl Downloads {
         self.save();
     }
 
+    pub fn hand_off(&mut self, op: &ICoreWebView2DownloadOperation) -> Option<String> {
+        let i = self.list.iter().position(|g| g.op.as_ref() == Some(op))?;
+        let g = self.list.remove(i);
+        self.save();
+        Some(g.name().to_string())
+    }
+
     pub fn start(&mut self, op: ICoreWebView2DownloadOperation, secret: bool) {
         self.list.insert(0, Got { path: path_of(&op).unwrap_or_default(), done: false, secret, running: true, op: Some(op) });
         self.list.truncate(MAX);

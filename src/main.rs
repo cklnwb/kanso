@@ -28,11 +28,15 @@ mod app;
 #[cfg(windows)]
 mod ext;
 #[cfg(windows)]
+mod hyper;
+#[cfg(windows)]
 mod maker;
 #[cfg(windows)]
 mod menu;
 #[cfg(windows)]
 mod news;
+#[cfg(windows)]
+mod notify;
 #[cfg(windows)]
 mod palette;
 #[cfg(windows)]

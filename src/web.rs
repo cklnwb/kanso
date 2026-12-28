@@ -225,6 +225,7 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
             &NavigationStartingEventHandler::create(Box::new(move |_, a| {
                 if let Some(a) = a {
                     let u = take(|p| a.Uri(p));
+                    note_form(&a, &u);
                     if crate::secure::must_ask(&u) {
                         a.SetCancel(true)?;
                         post(Ev::Plain(id, u, flag(|b| a.IsRedirected(b))));
@@ -232,6 +233,15 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
                     }
                 }
                 post(Ev::NavStart(id));
+                Ok(())
+            })),
+            &mut t,
+        )?;
+        wv.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, a| {
+                if let Some(a) = a {
+                    note_form(&a, &take(|p| a.Uri(p)));
+                }
                 Ok(())
             })),
             &mut t,
@@ -367,12 +377,13 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
         let secret = o.secret;
         if let Ok(w) = wv.cast::<ICoreWebView2_4>() {
             w.add_DownloadStarting(
-                &DownloadStartingEventHandler::create(Box::new(move |_, a| {
+                &DownloadStartingEventHandler::create(Box::new(move |w, a| {
                     let Some(a) = a else { return Ok(()) };
                     let op = a.DownloadOperation()?;
                     post(Ev::Download(id, 1));
                     post_tab(id.0, Ev::DownloadNew(op.clone(), secret));
-                    let running = std::cell::Cell::new(true);
+                    let running = Rc::new(std::cell::Cell::new(true));
+                    let state = running.clone();
                     let mut t = 0i64;
                     op.add_StateChanged(
                         &StateChangedEventHandler::create(Box::new(move |op, _| {
@@ -380,20 +391,40 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
                             if let Some(op) = op {
                                 op.State(&mut s)?;
                                 let now = s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                                if now != running.replace(now) {
+                                if now != state.replace(now) {
                                     post(Ev::Download(id, if now { 1 } else { -1 }));
                                 }
                             }
                             Ok(())
                         })),
                         &mut t,
-                    )
+                    )?;
+                    if let Some(w) = w.filter(|_| !secret) {
+                        let gone = op.clone();
+                        let end = Box::new(move |taken| {
+                            if taken {
+                                post_tab(id.0, Ev::DownloadHanded(gone));
+                                if running.replace(false) {
+                                    post(Ev::Download(id, -1));
+                                }
+                            }
+                        });
+                        let _ = crate::hyper::offer(&w, &a, &op, crate::app::main_window(), crate::app::WM_HYPER, end);
+                    }
+                    Ok(())
                 })),
                 &mut t,
             )?;
         }
     }
     Ok(())
+}
+
+fn note_form(a: &ICoreWebView2NavigationStartingEventArgs, url: &str) {
+    let sent = unsafe { a.RequestHeaders() }.is_ok_and(|h| flag(|b| unsafe { h.Contains(windows::core::w!("Content-Type"), b) }));
+    if sent {
+        crate::hyper::note_form(url);
+    }
 }
 
 pub struct NewWindow {

@@ -28,6 +28,8 @@ pub const NOTES: &[Note] = &[
         ["Bookmarks and folders inside a folder of the bookmarks bar can be dragged", "ブックマークバーのフォルダーを開いた中でも、ブックマークやフォルダーをドラッグで動かせます", "在书签栏的文件夹中，也可以拖动书签和文件夹"],
         ["Import bookmarks was added to the … menu under Bookmarks and history", "「…」の「ブックマークと履歴」に「ブックマークをインポート」を足しました", "“…”菜单的“书签和浏览记录”中新增“导入书签”"],
         ["Closing a window or tab asks first if that would stop a download", "ウィンドウやタブを閉じるとダウンロードが止まるときは、閉じる前に確認します", "关闭窗口或标签页会中断下载时，会先询问"],
+        ["If HyperDownload is installed, downloads are sent to it. If it cannot take one, Kanso downloads the file itself", "HyperDownload が入っていれば、ダウンロードを渡します。渡せないときは、これまでどおり Kanso が保存します", "如已安装 HyperDownload，下载会交给它处理。无法交给它时，由 Kanso 自行下载"],
+        ["A Windows notification appears when a new version of Kanso has been installed", "Kanso の新しい版が入ると、Windows の通知でお知らせします", "Kanso 新版本安装后，会显示 Windows 通知"],
         ["The first start asks whether to make Kanso the default browser", "最初に開いたときに、既定のブラウザにするかどうかを聞きます", "首次启动时会询问是否设为默认浏览器"],
         ["YouTube videos wait for you to press play when a tab is opened or Kanso starts", "YouTubeの動画は、タブを開いたときも起動し直したときも、再生を押すまで始まりません", "打开标签页或重新启动时，YouTube 视频会等您按下播放才开始"],
         ["YouTube's theater mode is remembered after Kanso is closed", "YouTubeのシアターモードを、Kansoを閉じても覚えています", "关闭 Kanso 后仍会记住 YouTube 的影院模式"],

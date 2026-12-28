@@ -34,7 +34,7 @@ You can change all of it later in Settings. To see the setup again, press Run ag
 
 ## Updates
 
-Kanso looks for a new version on GitHub shortly after it starts and every 6 hours after that. If there is one, it downloads it and replaces `kanso.exe`. The new version is used the next time you open Kanso; it never closes while you are using it.
+Kanso looks for a new version on GitHub shortly after it starts and every 6 hours after that. If there is one, it downloads it and replaces `kanso.exe`. The new version is used the next time you open Kanso; it never closes while you are using it. A Windows notification tells you when a new version has been installed.
 
 - After an update, Kanso shows what is new once. To see it again, use Settings > Other > What's New
 - To turn this off, use Settings > Other > Automatic updates. Check on the same page looks right away
@@ -169,6 +169,16 @@ The home page, the last tabs and the home page, or only the last tabs. Saved per
 The down arrow or `Ctrl+J` opens the list. `Enter` opens a file, `Ctrl+Enter` shows it in its folder, and `Ctrl+Delete` removes it from the list without deleting the file.
 
 If closing a window or tab would stop a download, Kanso asks first. It does not ask while another loaded tab keeps the download going.
+
+### HyperDownload
+
+If [HyperDownload](https://github.com/gelenmedya/hyperdownload) is installed (it is an add-on of rustyfiles), Kanso sends downloads to it and starts it when needed. The page address, browser name and the site's cookies go with the link, so downloads that need a sign-in work. They are sent only to HyperDownload on this PC.
+
+Kanso keeps its own download on hold until HyperDownload has reached the file and the size matches. Otherwise Kanso downloads the file itself. These always stay in Kanso:
+
+- Files made by the page (`blob:` and `data:`)
+- Downloads that answer a submitted form
+- Downloads in private windows, because HyperDownload keeps a list
 
 ## Extensions
 
@@ -333,6 +343,8 @@ This creates `target\release\kanso.exe`. The Visual C++ runtime is built in thro
 | `src/icons.rs` | Button icons |
 | `src/address.rs` | Address bar input |
 | `src/downloads.rs` | Download list |
+| `src/hyper.rs` | Sending downloads to HyperDownload |
+| `src/notify.rs` | Windows notifications |
 | `src/layout.rs` | Split layout |
 | `src/secure.rs` | Unencrypted sites |
 | `src/search.rs` | Telling URLs from searches, filtering |
