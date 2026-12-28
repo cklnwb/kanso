@@ -193,9 +193,14 @@ Kanso adds uBlock Origin Lite from the Chrome Web Store on the first start. It m
 
 - Click to open, or `Ctrl`+click or middle-click to open in a new tab
 - Folders open below the toolbar. What does not fit is under "»" at the right end
-- Drag to reorder. Drop on the middle of a folder to put a bookmark in it
+- Drag to reorder. Drop on the middle of a folder to put a bookmark in it. Inside an open folder, bookmarks and folders can be dragged too: to another place, into another folder or out to the toolbar
 - Right-click to rename, edit the link, delete or create a folder. This also works on bookmarks inside an open folder, where you can move them out of it
 - Deleting a folder deletes what is in it
+- `Ctrl+Shift+O` opens the bookmark manager, with folders on the left and their contents on the right
+  - Drag to reorder or to move to a folder. `Alt+Up` and `Alt+Down` also move the selection
+  - Select several with `Ctrl`+click, `Shift`+click or `Ctrl+A` to move, delete or put them in a new folder together
+  - Edit the name and link at the bottom, or press `F2`. Type to search all folders
+  - Delete does not ask first. `Ctrl+Z` undoes changes until the manager is closed
 - Site icons are fetched directly from each site when the toolbar is first shown, then kept
 
 ## Importing passwords and bookmarks
@@ -203,7 +208,7 @@ Kanso adds uBlock Origin Lite from the Chrome Web Store on the first start. It m
 Saving passwords is experimental.
 
 1. Export from your other browser: passwords as CSV, bookmarks as HTML
-2. Press Choose file under Settings > Privacy and security > Import passwords and bookmarks
+2. Press Choose file under Settings > Privacy and security > Import passwords and bookmarks. For bookmarks only, use Bookmarks and history > Import bookmarks in the … menu
 3. Delete the password CSV afterwards, because anyone can read it
 
 On a sign-in page, press `Ctrl+Shift+L` or the key in the address bar to fill in the password. Kanso never fills in or submits by itself.
@@ -271,6 +276,8 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Add or remove bookmark | `Ctrl+D` | `bookmark_toggle` |
 | Show or hide the bookmarks bar | `Ctrl+Shift+B` | `bookmark_bar` |
 | Search bookmarks | None | `bookmarks` |
+| Manage bookmarks | `Ctrl+Shift+O` | `bookmark_manage` |
+| Import bookmarks | None | `bookmark_import` |
 | Search history | `Ctrl+H` | `history` |
 | Show downloads | `Ctrl+J` | `downloads` |
 | Clear all browsing history | None | `history_clear` |
@@ -304,6 +311,8 @@ This creates `target\release\kanso.exe`. The Visual C++ runtime is built in thro
 | `src/palette.rs` | Command palette |
 | `src/web.rs` | Starting WebView2 and its events |
 | `src/settings.rs` | Settings window |
+| `src/shelf.rs` | Bookmark manager |
+| `src/drawer.rs` | Open folders of the bookmarks bar |
 | `src/setup.rs` | First-run setup |
 | `src/picker.rs` | Profile picker |
 | `src/lang.rs` | Languages |

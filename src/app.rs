@@ -5,10 +5,12 @@ use crate::secure::{self, Probe};
 use crate::keys::{Action, KeyMap};
 use crate::lang;
 use crate::float;
+use crate::drawer;
 use crate::layout::{Axis, Node, Rc4, Side, TabId, tab_page, tab_widths};
 use crate::picker;
 use crate::settings;
 use crate::setup;
+use crate::shelf;
 use crate::popup;
 use crate::palette::{Item, Link, Mode, Move, Palette, Source, TabInfo, What};
 use crate::search;
@@ -122,6 +124,13 @@ pub enum Ev {
     LoadTick,
     Say(&'static str),
     Import(PathBuf),
+    BookPick,
+    ShelfOpen(String),
+    ShelfSave(Vec<Bookmark>),
+    ShelfClose,
+    DrawerSave(Vec<Bookmark>),
+    MarkOver(Option<(Vec<usize>, i32, i32)>),
+    MarkDrop(Vec<usize>, i32, i32),
     ExtFolder(PathBuf),
     ExtAdded(PathBuf, String, Result<String, String>),
     ExtRemoved(String, bool),
@@ -163,15 +172,13 @@ impl Ev {
 
     fn quiet(&self) -> bool {
         use Ev::*;
-        matches!(self, Mouse(..) | MouseLeave | Moved | Resized | Tick | LoadTick | Cover | Activated(_) | ReadAt(..) | Dirty(_) | PaletteHover(_) | Zoom(..))
+        matches!(self, Mouse(..) | MouseLeave | Moved | Resized | Tick | LoadTick | Cover | Activated(_) | ReadAt(..) | Dirty(_) | PaletteHover(_) | MarkOver(_) | Zoom(..))
     }
 }
 
 thread_local! {
     static APPS: RefCell<Vec<App>> = const { RefCell::new(vec![]) };
     static QUEUE: RefCell<VecDeque<(At, Ev)>> = const { RefCell::new(VecDeque::new()) };
-    static SPOTS: RefCell<Vec<(isize, usize, Vec<usize>)>> = const { RefCell::new(vec![]) };
-    static SPOT: RefCell<Option<Vec<usize>>> = const { RefCell::new(None) };
     static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
     static REPORT: RefCell<Option<String>> = const { RefCell::new(None) };
     static MAIN: Cell<HWND> = const { Cell::new(NO_WINDOW) };
@@ -349,6 +356,7 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
     if fresh {
         apps[i].refresh_settings();
     }
+    apps[i].refresh_shelf(false);
     apps[i].sync_float();
     if apps.len() > 1 && !quiet {
         share(apps, i, env);
@@ -607,29 +615,16 @@ const MENU_DELETE: u32 = 4;
 const MENU_FOLDER: u32 = 5;
 const MENU_OUT: u32 = 6;
 const MENU_HIDE: u32 = 8;
+const MENU_MANAGE: u32 = 13;
 const MENU_UNPIN: u32 = 9;
 const MENU_EXT: u32 = 10;
 const MENU_URL: u32 = 12;
-const MENU_LINKS: u32 = 1000;
 
 struct Menu {
     at: POINT,
     items: Vec<(u32, &'static str)>,
     path: Vec<usize>,
     confirm: Option<String>,
-    links: Vec<MenuLink>,
-}
-
-struct MenuLink {
-    name: String,
-    icon: Option<HBITMAP>,
-    path: Vec<usize>,
-    to: Target,
-}
-
-enum Target {
-    Page(String),
-    Folder(Vec<MenuLink>),
 }
 
 struct Grab {
@@ -930,7 +925,7 @@ pub fn run() {
         }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            if maker::key(&m) || settings::key(&m) {
+            if maker::key(&m) || settings::key(&m) || shelf::key(&m) {
                 continue;
             }
             let _ = TranslateMessage(&m);
@@ -2819,7 +2814,7 @@ impl App {
         if self.store.bookmarks.is_empty() {
             p.text(Rc4 { x: b.x + cw, w: b.w - 2 * cw, ..b }, tr!("Pages you add with the star appear here", "星の印で追加したページが、ここに並びます", "用星标添加的页面会显示在这里"), c.dim);
         }
-        let grab = self.grab.as_ref().filter(|g| g.moved && matches!(self.press, Hit::Mark(_)));
+        let grab = self.grab.as_ref().filter(|g| g.moved);
         let to = grab.and_then(|g| g.to.as_ref());
         for (i, (r, m)) in rects.iter().zip(&self.store.bookmarks).enumerate() {
             let into = to.is_some_and(|t| (t.row, t.side) == (i, 0));
@@ -2867,33 +2862,24 @@ impl App {
     fn mark_click(&mut self, i: usize, how: How) {
         let Some(m) = self.store.bookmarks.get(i) else { return };
         match &m.children {
-            Some(c) => self.mark_menu(self.links(c, &[i], 0), Some(i)),
+            Some(_) => self.open_drawer(vec![i], 0),
             None => self.open(m.url.clone(), how),
         }
     }
 
-    fn links(&self, list: &[Bookmark], home: &[usize], from: usize) -> Vec<MenuLink> {
-        let s = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(self.hwnd)) };
-        let link = |(i, b): (usize, &Bookmark)| {
-            let path = [home, &[from + i]].concat();
-            MenuLink {
-                name: b.name().into(),
-                icon: self.icons.get(&b.url).filter(|_| b.children.is_none()).and_then(|i| i.bitmap(s)),
-                to: b.children.as_ref().map_or_else(|| Target::Page(b.url.clone()), |c| Target::Folder(self.links(c, &path, 0))),
-                path,
-            }
-        };
-        list.iter().enumerate().map(link).collect()
-    }
-
-    fn mark_menu(&self, links: Vec<MenuLink>, i: Option<usize>) {
+    fn open_drawer(&mut self, path: Vec<usize>, from: usize) {
         let Some(b) = self.areas().marks else { return };
-        let (rects, more) = self.mark_rects(b);
-        let x = i.map_or(more, |i| rects.get(i).copied()).map_or(b.x, |r| r.x);
-        MENU.set(Some(Menu { at: POINT { x, y: b.y + b.h }, items: vec![], path: vec![], confirm: None, links }));
-        unsafe {
-            let _ = PostMessageW(Some(self.hwnd), WM_MENU, WPARAM(0), LPARAM(0));
+        if drawer::just_closed(&path) {
+            return self.focus_page();
         }
+        let (rects, more) = self.mark_rects(b);
+        let x = path.first().map_or(more, |i| rects.get(*i).copied()).map_or(b.x, |r| r.x);
+        let mut at = POINT { x, y: b.y + b.h };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut at);
+        }
+        let font = Font::new(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+        drawer::open(self.hwnd, at, path, from, self.store.bookmarks.clone(), self.pictures(), self.colors, font);
     }
 
     fn capture(&self) {
@@ -2957,7 +2943,7 @@ impl App {
 
     fn want_icons(&mut self) {
         self.load_sites();
-        if self.marks {
+        if self.marks || shelf::is_open() {
             let urls = books::pages(&self.store.bookmarks).into_iter().map(|b| b.url.as_str());
             self.icons.want(urls, self.hwnd, WM_ICON);
         }
@@ -2975,7 +2961,7 @@ impl App {
         let h = self.hit(x, y);
         if let Hit::Pin(i) = h {
             let items = vec![(MENU_UNPIN, tr!("Unpin", "ピン留めを外す", "取消固定")), (MENU_EXT, tr!("Open the extension list", "拡張機能の一覧を開く", "打开扩展程序列表"))];
-            MENU.set(Some(Menu { at: POINT { x, y }, items, path: vec![i], confirm: None, links: vec![] }));
+            MENU.set(Some(Menu { at: POINT { x, y }, items, path: vec![i], confirm: None }));
             unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_MENU, WPARAM(0), LPARAM(0));
             }
@@ -3010,8 +2996,8 @@ impl App {
             items.extend([(MENU_DELETE, tr!("Delete", "削除", "删除")), (0, "")]);
         }
         items.push((MENU_FOLDER, tr!("New folder", "新しいフォルダー", "新建文件夹")));
-        items.extend([(0, ""), (MENU_HIDE, tr!("Hide bookmarks bar", "ブックマークバーを隠す", "隐藏书签栏"))]);
-        MENU.set(Some(Menu { at: POINT { x, y }, items, path, confirm, links: vec![] }));
+        items.extend([(0, ""), (MENU_MANAGE, tr!("Manage bookmarks", "ブックマークを管理する", "管理书签")), (MENU_HIDE, tr!("Hide bookmarks bar", "ブックマークバーを隠す", "隐藏书签栏"))]);
+        MENU.set(Some(Menu { at: POINT { x, y }, items, path, confirm }));
         unsafe {
             let _ = PostMessageW(Some(self.hwnd), WM_MENU, WPARAM(0), LPARAM(0));
         }
@@ -3021,6 +3007,7 @@ impl App {
         let list = &mut self.store.bookmarks;
         match cmd {
             MENU_HIDE => self.act(Action::BookmarkBar),
+            MENU_MANAGE => self.act(Action::BookmarkManage),
             MENU_EXT => self.act(Action::Extensions),
             MENU_UNPIN => {
                 if let Some((id, _)) = path.first().and_then(|i| self.pins.get(*i)) {
@@ -3785,6 +3772,37 @@ impl App {
         settings::update(self.setting_pages(), self.colors, list_font(&t, d), notice);
     }
 
+    fn pictures(&self) -> shelf::Pictures {
+        self.icons.shared(books::pages(&self.store.bookmarks).into_iter().map(|b| b.url.as_str()))
+    }
+
+    fn open_shelf(&mut self) {
+        let font = list_font(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
+        shelf::open(self.hwnd, self.store.bookmarks.clone(), self.store.rev.get(), shelf::Pictures::new(), self.colors, font);
+        self.want_icons();
+        self.refresh_shelf(true);
+    }
+
+    fn refresh_shelf(&mut self, icons: bool) {
+        let rev = self.store.rev.get();
+        if shelf::stale(rev) || icons && shelf::is_open() {
+            self.want_icons();
+            shelf::sync(rev, &self.store.bookmarks, self.pictures());
+        }
+    }
+
+    fn close_shelf(&mut self) {
+        let front = shelf::window(self.hwnd) == Some(unsafe { GetForegroundWindow() });
+        shelf::close();
+        if front {
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.hwnd));
+            }
+        }
+        self.focus_page();
+    }
+
     fn close_settings(&mut self) {
         let front = settings::window(self.hwnd) == Some(unsafe { GetForegroundWindow() });
         settings::close();
@@ -4106,6 +4124,10 @@ impl App {
             Links => self.show_palette(Mode::Links, ""),
             Tabs => self.show_palette(Mode::Tabs, ""),
             Bookmarks => self.show_palette(Mode::Bookmarks, ""),
+            BookmarkManage => self.open_shelf(),
+            BookmarkImport => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_PICK, WPARAM(2), LPARAM(0));
+            },
             BookmarkBar => {
                 self.marks = !self.marks;
                 self.want_icons();
@@ -4499,6 +4521,7 @@ impl App {
             }
             Ev::IconsReady => {
                 self.icons.collect();
+                self.refresh_shelf(true);
                 self.redraw();
             }
             Ev::Favicon(w, src, png) => {
@@ -4768,6 +4791,7 @@ impl App {
                     if fg == self.hwnd && !self.pal.open {
                         settings::close();
                         news::close();
+                        shelf::close();
                     }
                     self.check_covered();
                     self.focus_page();
@@ -4850,7 +4874,7 @@ impl App {
                     }
                     Hit::MarkMore => {
                         let n = self.areas().marks.map_or(0, |b| self.mark_rects(b).0.len());
-                        return self.mark_menu(self.links(&self.store.bookmarks[n..], &[], n), None);
+                        return self.open_drawer(vec![], n);
                     }
                     Hit::TabX(id) => self.close_tab(id),
                     Hit::Home => self.act(Action::TabNew),
@@ -5110,6 +5134,39 @@ impl App {
                     self.say(tr!("Could not remove the extension", "拡張機能を削除できませんでした", "无法删除扩展程序"));
                 }
                 self.run_jobs();
+            }
+            Ev::DrawerSave(list) => {
+                self.store.bookmarks = list;
+                self.books_changed();
+            }
+            Ev::MarkOver(at) => {
+                self.grab = at.map(|(path, x, y)| Grab { to: self.mark_drop(x, y).filter(|t| !t.parent.starts_with(&path)), paths: vec![path], from: (x, y), moved: true });
+                self.redraw();
+            }
+            Ev::MarkDrop(path, x, y) => {
+                self.grab = None;
+                if let Some(t) = self.mark_drop(x, y)
+                    && books::relocate(&mut self.store.bookmarks, &[path], &t.parent, t.at).is_some()
+                {
+                    drawer::close();
+                    self.books_changed();
+                }
+                self.redraw();
+            }
+            Ev::BookPick => self.act(Action::BookmarkImport),
+            Ev::ShelfClose => self.close_shelf(),
+            Ev::ShelfOpen(u) => {
+                self.close_shelf();
+                self.open(u, How::Tab);
+                self.focus_page();
+            }
+            Ev::ShelfSave(list) => {
+                self.renaming.clear();
+                self.grab = None;
+                self.store.bookmarks = list;
+                self.books_changed();
+                shelf::saved(self.store.rev.get());
+                self.refresh_shelf(true);
             }
             Ev::Import(p) => {
                 REPORT.set(Some(self.import(&p)));
@@ -5514,7 +5571,7 @@ unsafe fn is_covered(hwnd: HWND) -> bool {
 
 fn ask(hwnd: HWND, text: &str, yes: Option<&'static str>) -> bool {
     let look = with(hwnd, |a| (a.colors, list_font(&a.cfg.theme, unsafe { GetDpiForWindow(hwnd) }.max(96))));
-    look.is_some_and(|(c, f)| popup::ask(hwnd, text, yes, c, f))
+    look.is_some_and(|(c, f)| popup::ask(shelf::window(hwnd).unwrap_or(hwnd), text, yes, c, f))
 }
 
 fn confirm_store(hwnd: HWND, r: Result<webstore::Fetched, String>) {
@@ -5535,40 +5592,6 @@ fn confirm_store(hwnd: HWND, r: Result<webstore::Fetched, String>) {
     }
 }
 
-unsafe fn add_links(menu: HMENU, list: Vec<MenuLink>, urls: &mut Vec<String>, bitmaps: &mut Vec<HBITMAP>) {
-    for l in list {
-        let at = unsafe { GetMenuItemCount(Some(menu)) };
-        SPOTS.with_borrow_mut(|s| s.push((menu.0 as isize, at as usize, l.path)));
-        let mut name: String = l.name.chars().take(50).collect();
-        if l.name.chars().count() > 50 {
-            name.push('…');
-        }
-        let w = wide(&name.replace('&', "&&"));
-        unsafe {
-            match l.to {
-                Target::Page(u) => {
-                    let id = MENU_LINKS + urls.len() as u32;
-                    urls.push(u);
-                    let _ = AppendMenuW(menu, MF_STRING, id as usize, PCWSTR(w.as_ptr()));
-                    if let Some(b) = l.icon {
-                        let i = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP, hbmpItem: b, ..Default::default() };
-                        let _ = SetMenuItemInfoW(menu, id, false, &i);
-                        bitmaps.push(b);
-                    }
-                }
-                Target::Folder(c) => {
-                    let Ok(sub) = CreatePopupMenu() else { continue };
-                    if c.is_empty() {
-                        let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &HSTRING::from(tr!("(empty)", "（空）", "（空）")));
-                    }
-                    add_links(sub, c, urls, bitmaps);
-                    let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(w.as_ptr()));
-                }
-            }
-        }
-    }
-}
-
 fn show_menu(hwnd: HWND, m: Menu) {
     let post = |e| post_to(hwnd, e);
     unsafe {
@@ -5577,31 +5600,10 @@ fn show_menu(hwnd: HWND, m: Menu) {
             let w = wide(name);
             let _ = AppendMenuW(menu, if *id == 0 { MF_SEPARATOR } else { MF_STRING }, *id as usize, PCWSTR(w.as_ptr()));
         }
-        let mut urls = vec![];
-        let mut bitmaps = vec![];
-        let both = if m.links.is_empty() { TPM_RIGHTBUTTON } else { TPM_LEFTBUTTON };
-        SPOT.take();
-        add_links(menu, m.links, &mut urls, &mut bitmaps);
         let mut p = m.at;
         let _ = ClientToScreen(hwnd, &mut p);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | both, p.x, p.y, None, hwnd, None).0 as u32;
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hwnd, None).0 as u32;
         let _ = DestroyMenu(menu);
-        for b in bitmaps {
-            let _ = DeleteObject(b.into());
-        }
-        SPOTS.take();
-        if let Some(path) = SPOT.take() {
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            let _ = ScreenToClient(hwnd, &mut p);
-            return post(Ev::BookMenu(p.x, p.y, path));
-        }
-        if cmd >= MENU_LINKS {
-            if let Some(u) = urls.into_iter().nth((cmd - MENU_LINKS) as usize) {
-                post(Ev::OpenMark(u, if web::mods() & crate::keys::CTRL != 0 { How::Tab } else { How::Here }));
-            }
-            return;
-        }
         if cmd == MENU_DELETE
             && let Some(s) = &m.confirm
             && !ask(hwnd, s, Some(tr!("Delete", "削除する", "删除")))
@@ -5627,10 +5629,10 @@ fn pick_folder(hwnd: HWND) -> Option<PathBuf> {
     }
 }
 
-fn pick_file(hwnd: HWND) -> Option<PathBuf> {
+fn pick_file(hwnd: HWND, books: bool) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
-    let filter = wide(tr!("Exported files (*.csv, *.html)\0*.csv;*.html;*.htm\0All files\0*.*\0", "書き出したファイル (*.csv, *.html)\0*.csv;*.html;*.htm\0すべてのファイル\0*.*\0", "导出的文件 (*.csv, *.html)\0*.csv;*.html;*.htm\0所有文件\0*.*\0"));
-    let title = wide(tr!("Choose the file to import (CSV for passwords, HTML for bookmarks)", "インポートするファイルを選ぶ（パスワードは CSV、ブックマークは HTML）", "选择要导入的文件（密码为 CSV，书签为 HTML）"));
+    let filter = wide(if books { tr!("Exported bookmarks (*.html)\0*.html;*.htm\0", "書き出したブックマーク (*.html)\0*.html;*.htm\0", "导出的书签 (*.html)\0*.html;*.htm\0") } else { tr!("Exported files (*.csv, *.html)\0*.csv;*.html;*.htm\0All files\0*.*\0", "書き出したファイル (*.csv, *.html)\0*.csv;*.html;*.htm\0すべてのファイル\0*.*\0", "导出的文件 (*.csv, *.html)\0*.csv;*.html;*.htm\0所有文件\0*.*\0") });
+    let title = wide(if books { tr!("Choose the bookmarks file exported from another browser", "ほかのブラウザから書き出したブックマークのファイルを選ぶ", "选择从其他浏览器导出的书签文件") } else { tr!("Choose the file to import (CSV for passwords, HTML for bookmarks)", "インポートするファイルを選ぶ（パスワードは CSV、ブックマークは HTML）", "选择要导入的文件（密码为 CSV，书签为 HTML）") });
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
@@ -5684,16 +5686,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 return LRESULT(0);
             }
             WM_PICK => {
-                if let Some(p) = pick_file(hwnd) {
+                if let Some(p) = pick_file(shelf::window(hwnd).unwrap_or(hwnd), wp.0 == 2) {
                     post(Ev::Import(p));
-                }
-                return LRESULT(0);
-            }
-            WM_MENURBUTTONUP => {
-                let path = SPOTS.with_borrow(|s| s.iter().find(|s| (s.0, s.1) == (lp.0, wp.0)).map(|s| s.2.clone()));
-                if path.is_some() {
-                    SPOT.set(path);
-                    let _ = EndMenu();
                 }
                 return LRESULT(0);
             }

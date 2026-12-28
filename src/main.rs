@@ -19,6 +19,8 @@ mod browser;
 #[cfg(windows)]
 mod downloads;
 #[cfg(windows)]
+mod drawer;
+#[cfg(windows)]
 mod groups;
 mod icons;
 #[cfg(windows)]
@@ -43,6 +45,8 @@ mod popup;
 mod settings;
 #[cfg(windows)]
 mod setup;
+#[cfg(windows)]
+mod shelf;
 #[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]

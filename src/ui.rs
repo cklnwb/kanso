@@ -170,23 +170,6 @@ impl Icon {
         (ok && !b.is_null()).then(|| Icon(b, unsafe { shade(b) }))
     }
 
-    pub fn bitmap(&self, s: i32) -> Option<HBITMAP> {
-        const ARGB: i32 = 0x26200A;
-        unsafe {
-            let (mut b, mut g, mut h) = (std::ptr::null_mut(), std::ptr::null_mut(), HBITMAP::default());
-            if GdipCreateBitmapFromScan0(s, s, 0, ARGB, None, &mut b) != Status(0) {
-                return None;
-            }
-            GdipGetImageGraphicsContext(b as *mut GpImage, &mut g);
-            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-            GdipDrawImageRectI(g, self.0 as *mut GpImage, 0, 0, s, s);
-            GdipDeleteGraphics(g);
-            let ok = GdipCreateHBITMAPFromBitmap(b, &mut h, 0) == Status(0);
-            GdipDisposeImage(b as *mut GpImage);
-            ok.then_some(h)
-        }
-    }
-
     pub fn from_bytes(b: &[u8]) -> Option<Icon> {
         if b.is_empty() {
             return None;

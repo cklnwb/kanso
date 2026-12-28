@@ -23,6 +23,46 @@ impl Bookmark {
     }
 }
 
+const MARK: &str = "\u{1}";
+
+pub fn peek<'a>(list: &'a [Bookmark], path: &[usize]) -> Option<&'a Bookmark> {
+    let (i, rest) = path.split_first()?;
+    let b = list.get(*i)?;
+    if rest.is_empty() { Some(b) } else { peek(b.children.as_ref()?, rest) }
+}
+
+pub fn kids<'a>(list: &'a [Bookmark], path: &[usize]) -> &'a [Bookmark] {
+    if path.is_empty() { list } else { peek(list, path).and_then(|b| b.children.as_deref()).unwrap_or_default() }
+}
+
+pub fn paths(list: &[Bookmark], home: &[usize], keep: &impl Fn(&Bookmark) -> bool, out: &mut Vec<Vec<usize>>) {
+    for (i, b) in list.iter().enumerate() {
+        let path = [home, &[i]].concat();
+        if keep(b) {
+            out.push(path.clone());
+        }
+        if let Some(c) = &b.children {
+            paths(c, &path, keep, out);
+        }
+    }
+}
+
+pub fn follow(list: &mut Vec<Bookmark>, at: &mut Vec<usize>, f: impl FnOnce(&mut Vec<Bookmark>) -> Option<Vec<Vec<usize>>>) -> Option<Vec<Vec<usize>>> {
+    if let Some(b) = get(list, at) {
+        b.url = MARK.into();
+    }
+    let r = f(list);
+    if !at.is_empty() {
+        let mut hit = vec![];
+        paths(list, &[], &|b| b.children.is_some() && b.url == MARK, &mut hit);
+        *at = hit.pop().unwrap_or_default();
+        if let Some(b) = get(list, at) {
+            b.url.clear();
+        }
+    }
+    r
+}
+
 pub fn pages(list: &[Bookmark]) -> Vec<&Bookmark> {
     list.iter().flat_map(|b| b.children.as_ref().map_or_else(|| vec![b], |c| pages(c))).collect()
 }
@@ -50,7 +90,7 @@ pub fn insert(list: &mut Vec<Bookmark>, parent: &[usize], at: usize, b: Bookmark
     Some([parent, &[at]].concat())
 }
 
-fn tops(sel: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub fn tops(sel: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut v = sel.to_vec();
     v.sort();
     v.dedup();
@@ -82,6 +122,16 @@ pub fn relocate(list: &mut Vec<Bookmark>, from: &[Vec<usize>], parent: &[usize],
         }
     }
     taken.into_iter().rev().enumerate().map(|(n, b)| insert(list, &parent, at + n, b)).collect()
+}
+
+pub fn gather(list: &mut Vec<Bookmark>, sel: &[Vec<usize>], name: &str) -> Option<Vec<usize>> {
+    let sel = tops(sel);
+    let (i, parent) = sel.first()?.split_last()?;
+    let new = relocate(list, &sel, parent, *i)?;
+    let (i, parent) = new.first()?.split_last()?;
+    let mut v: Vec<Bookmark> = new.iter().rev().filter_map(|p| remove(list, p)).collect();
+    v.reverse();
+    insert(list, parent, *i, Bookmark::folder(name, v))
 }
 
 pub fn remove_url(list: &mut Vec<Bookmark>, url: &str) {
@@ -188,6 +238,16 @@ pub fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_go_into_a_new_folder() {
+        let p = |n: &str| Bookmark::page(n, n);
+        let mut v = vec![p("a"), p("b"), Bookmark::folder("F", vec![p("c"), p("d")]), p("e")];
+        assert_eq!(gather(&mut v, &[vec![3], vec![2, 0], vec![1]], "N"), Some(vec![1]));
+        assert_eq!(v, [p("a"), Bookmark::folder("N", vec![p("b"), p("c"), p("e")]), Bookmark::folder("F", vec![p("d")])]);
+        assert_eq!(gather(&mut v, &[vec![1], vec![1, 0]], "M"), Some(vec![1]));
+        assert_eq!(v[1].children.as_ref().map(|c| c.len()), Some(1));
+    }
 
     fn p(n: &str) -> Bookmark {
         Bookmark::page(n, &format!("https://{n}.test/"))

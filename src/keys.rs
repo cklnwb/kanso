@@ -73,6 +73,8 @@ actions! {
     BookmarkToggle "bookmark_toggle" "Ctrl+D" ["Add or remove bookmark", "ブックマークに追加・解除する", "添加或移除书签"]
     BookmarkBar "bookmark_bar" "Ctrl+Shift+B" ["Show or hide the bookmarks bar", "ブックマークバーの表示・非表示", "显示或隐藏书签栏"]
     Bookmarks "bookmarks" "" ["Search bookmarks", "ブックマークを検索する", "搜索书签"]
+    BookmarkManage "bookmark_manage" "Ctrl+Shift+O" ["Manage bookmarks", "ブックマークを管理する", "管理书签"]
+    BookmarkImport "bookmark_import" "" ["Import bookmarks", "ブックマークをインポート", "导入书签"]
     History "history" "Ctrl+H" ["Search history", "履歴を検索する", "搜索浏览记录"]
     Downloads "downloads" "Ctrl+J" ["Show downloads", "ダウンロードしたものを見る", "查看下载内容"]
     HistoryClear "history_clear" "" ["Clear all browsing history", "閲覧履歴の一覧をすべて消す", "清除全部浏览记录"]
@@ -94,7 +96,7 @@ pub const GROUPS: [(Text, Text, &[Action]); 7] = {
         (["Settings", "設定", "设置"], ["Appearance, search, startup, privacy, memory", "外観・一般・セキュリティ・メモリ", "外观、搜索、启动、安全、内存"], &[Settings]),
         (["Tabs", "タブ", "标签页"], ["Open, close, reopen, search", "開く・閉じる・開き直す・探す", "打开、关闭、重新打开、搜索"], &[TabNew, WindowNew, WindowSecret, TabClose, TabReopen, Tabs, TabNext, TabPrev, TabPin, TabGroup, TabKeep, FreeMemory]),
         (["Page", "ページ", "页面"], ["Reload, downloads, copy URL, full screen", "再読み込み・ダウンロード・URLのコピー・全画面", "重新加载、下载、复制网址、全屏"], &[Open, Back, Forward, Reload, VideoOnly, Links, Downloads, CopyUrl, External, Fullscreen, DevTools]),
-        (["Bookmarks and history", "ブックマークと履歴", "书签和浏览记录"], ["Add, search, clear", "追加・検索・消去", "添加、搜索、清除"], &[BookmarkToggle, BookmarkBar, Bookmarks, History, HistoryClear]),
+        (["Bookmarks and history", "ブックマークと履歴", "书签和浏览记录"], ["Add, organize, import, search, clear", "追加・整理・インポート・検索・消去", "添加、整理、导入、搜索、清除"], &[BookmarkToggle, BookmarkBar, BookmarkManage, BookmarkImport, Bookmarks, History, HistoryClear]),
         (
             ["Split view", "画面の分割", "分屏"], ["Show pages side by side", "左右や上下に並べて表示", "左右或上下并排显示"],
             &[SplitRight, SplitDown, PaneClose, FocusLeft, FocusDown, FocusUp, FocusRight, ResizeLeft, ResizeDown, ResizeUp, ResizeRight],

@@ -1,6 +1,7 @@
 use crate::search::host;
 use crate::ui::Icon;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,7 +24,7 @@ fn key(url: &str) -> Option<String> {
 
 pub struct Icons {
     dir: PathBuf,
-    map: HashMap<String, Option<Icon>>,
+    map: HashMap<String, Option<Rc<Icon>>>,
 }
 
 impl Icons {
@@ -32,7 +33,11 @@ impl Icons {
     }
 
     pub fn get(&self, url: &str) -> Option<&Icon> {
-        self.map.get(&key(url)?)?.as_ref()
+        self.map.get(&key(url)?)?.as_deref()
+    }
+
+    pub fn shared<'a>(&self, urls: impl Iterator<Item = &'a str>) -> HashMap<String, Rc<Icon>> {
+        urls.filter_map(|u| Some((u.to_string(), self.map.get(&key(u)?)?.clone()?))).collect()
     }
 
     fn file(&self, key: &str) -> PathBuf {
@@ -44,7 +49,7 @@ impl Icons {
         for u in urls {
             let Some(k) = key(u).filter(|k| !self.map.contains_key(k)) else { continue };
             let f = self.file(&k);
-            let icon = std::fs::read(&f).ok().and_then(|b| Icon::from_bytes(&b));
+            let icon = std::fs::read(&f).ok().and_then(|b| Icon::from_bytes(&b)).map(Rc::new);
             let tried = std::fs::metadata(&f).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < RETRY));
             if icon.is_none() && !tried {
                 let scheme = u.split(':').next().unwrap_or("https");
@@ -75,7 +80,7 @@ impl Icons {
     pub fn collect(&mut self) {
         for k in DONE.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default() {
             if self.map.get(&k).is_none_or(|i| i.is_none()) {
-                let icon = std::fs::read(self.file(&k)).ok().and_then(|b| Icon::from_bytes(&b));
+                let icon = std::fs::read(self.file(&k)).ok().and_then(|b| Icon::from_bytes(&b)).map(Rc::new);
                 self.map.insert(k, icon);
             }
         }
@@ -88,7 +93,7 @@ impl Icons {
             let _ = std::fs::create_dir_all(&self.dir);
             let _ = std::fs::write(&f, png);
         }
-        self.map.insert(k, Some(icon));
+        self.map.insert(k, Some(Rc::new(icon)));
     }
 }
 
