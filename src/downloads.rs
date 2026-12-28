@@ -82,6 +82,16 @@ impl Downloads {
         self.list.iter().filter(|g| g.running && g.secret == secret).map(|g| g.name().to_string()).collect()
     }
 
+    pub fn stop(&mut self, open: bool, secret: bool) {
+        for g in self.list.iter_mut().filter(|g| g.running && if g.secret { secret } else { open }) {
+            if let Some(op) = g.op.take() {
+                let _ = unsafe { op.Cancel() };
+            }
+            g.running = false;
+        }
+        self.save();
+    }
+
     pub fn start(&mut self, op: ICoreWebView2DownloadOperation, secret: bool) {
         self.list.insert(0, Got { path: path_of(&op).unwrap_or_default(), done: false, secret, running: true, op: Some(op) });
         self.list.truncate(MAX);

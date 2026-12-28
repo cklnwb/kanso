@@ -145,6 +145,7 @@ pub enum Ev {
     Dragged,
     Grip,
     Quit,
+    Shut(Vec<TabId>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -205,6 +206,7 @@ const WM_AD_BLOCK: u32 = WM_APP + 8;
 const WM_PROBE: u32 = WM_APP + 9;
 const WM_DRAG: u32 = WM_APP + 10;
 const WM_UPDATE: u32 = WM_APP + 11;
+const WM_SHUT: u32 = WM_APP + 12;
 const TIMER: usize = 1;
 const SECRET: [u8; 3] = [0x5F, 0x4B, 0x8B];
 const FOCUS_TIMER: usize = 2;
@@ -343,6 +345,7 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
     let (quiet, env) = (e.quiet(), matches!(e, Ev::EnvReady(_)));
     apps[i].alone = apps.len() == 1;
     apps[i].last = !apps.iter().enumerate().any(|(j, a)| j != i && !a.secret);
+    apps[i].others = others(apps, i);
     apps[i].handle(e);
     if std::mem::take(&mut apps[i].gone) {
         return remove(apps, i);
@@ -370,6 +373,12 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
     if passwords {
         apps.iter().for_each(|a| a.apply_save_passwords());
     }
+}
+
+fn others(apps: &[App], i: usize) -> (bool, bool) {
+    let lives = |a: &App| a.tabs.iter().any(|t| t.held());
+    let rest = || apps.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, a)| a);
+    (rest().any(lives), rest().any(|a| a.secret && lives(a)))
 }
 
 fn share(apps: &mut [App], i: usize, env: bool) {
@@ -729,6 +738,10 @@ impl Tab {
             search::pretty(&self.url)
         }
     }
+    fn held(&self) -> bool {
+        !matches!(self.page, Page::None)
+    }
+
     fn live(&self) -> Option<(&ICoreWebView2Controller, &ICoreWebView2)> {
         match &self.page {
             Page::Live { ctl, wv } => Some((ctl, wv)),
@@ -864,6 +877,8 @@ struct App {
     alone: bool,
     last: bool,
     gone: bool,
+    others: (bool, bool),
+    shut: Vec<TabId>,
 }
 
 pub fn run() {
@@ -1244,6 +1259,8 @@ impl App {
                 alone: true,
                 last: true,
                 gone: false,
+                others: (false, false),
+                shut: vec![],
                 cfg,
                 keys,
             };
@@ -1801,13 +1818,6 @@ impl App {
         self.naming = Some(id);
     }
 
-    fn leave_group(&mut self, id: u32) {
-        if self.focused().group == id {
-            let next = self.shown().filter(|t| t.group != id).max_by_key(|t| t.seen).map_or(self.home, |t| t.id);
-            self.show_tab(next);
-        }
-    }
-
     fn fold(&mut self, id: u32) {
         if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
             g.shut = !g.shut;
@@ -1936,7 +1946,7 @@ impl App {
             TabOthers(id) => {
                 self.show_tab(id);
                 let all: Vec<TabId> = self.listed().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
-                all.into_iter().for_each(|t| self.close_tab(t));
+                self.close_tabs(all);
             }
             TabNewGroup(id) => return self.new_group(id),
             TabGroup(id, g) => self.join(id, g),
@@ -1953,9 +1963,8 @@ impl App {
                 self.save = true;
             }
             GroupClose(g) => {
-                self.leave_group(g);
                 let all: Vec<TabId> = self.tabs.iter().filter(|t| t.group == g).map(|t| t.id).collect();
-                all.into_iter().for_each(|t| self.close_tab(t));
+                self.close_tabs(all);
             }
             _ => {}
         }
@@ -2004,7 +2013,45 @@ impl App {
         self.update_caption();
     }
 
+    fn last_live(&self, ids: &[TabId]) -> [bool; 2] {
+        let rest = self.tabs.iter().any(|t| t.held() && !ids.contains(&t.id));
+        [!(self.others.0 || rest), !(self.others.1 || self.secret && rest)]
+    }
+
+    fn cut_by_closing(&mut self, ids: &[TabId]) -> Vec<String> {
+        let [open, secret] = self.last_live(ids);
+        let mut files = if open { self.downloads.running(false) } else { vec![] };
+        if secret {
+            files.extend(self.downloads.running(true));
+        }
+        files
+    }
+
     fn close_tab(&mut self, id: TabId) {
+        self.close_tabs(vec![id]);
+    }
+
+    fn close_tabs(&mut self, ids: Vec<TabId>) {
+        let live = self.tabs.iter().any(|t| ids.contains(&t.id) && t.live().is_some());
+        if live && self.downloads.busy() && !self.cut_by_closing(&ids).is_empty() {
+            self.shut = ids;
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_SHUT, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+        self.end_tabs(ids);
+    }
+
+    fn end_tabs(&mut self, ids: Vec<TabId>) {
+        if ids.len() > 1 && ids.contains(&self.focus) {
+            let next = self.shown().filter(|t| !ids.contains(&t.id)).max_by_key(|t| t.seen).map_or(self.home, |t| t.id);
+            self.show_tab(next);
+        }
+        ids.into_iter().for_each(|id| self.end_tab(id));
+    }
+
+    fn end_tab(&mut self, id: TabId) {
         let Some(t) = self.tab(id) else { return };
         if !t.url.is_empty() {
             let e = (t.url.clone(), t.title.clone());
@@ -2263,7 +2310,7 @@ impl App {
                 }
             }
         }
-        self.keep_secret(&mut gone);
+        self.keep_one(&mut gone);
         let freed = !gone.is_empty();
         for id in gone {
             self.discard(id);
@@ -2279,8 +2326,8 @@ impl App {
         }
     }
 
-    fn keep_secret(&self, gone: &mut Vec<TabId>) {
-        if self.secret && !self.tabs.iter().any(|t| t.live().is_some() && !gone.contains(&t.id)) {
+    fn keep_one(&mut self, gone: &mut Vec<TabId>) {
+        if (self.secret || self.downloads.busy() && !self.cut_by_closing(gone).is_empty()) && !self.tabs.iter().any(|t| t.live().is_some() && !gone.contains(&t.id)) {
             gone.pop();
         }
     }
@@ -4372,7 +4419,7 @@ impl App {
                     })
                     .map(|t| t.id)
                     .collect();
-                self.keep_secret(&mut ids);
+                self.keep_one(&mut ids);
                 let n = ids.len();
                 ids.into_iter().for_each(|id| self.discard(id));
                 self.say(&if n == 0 { tr!("No tabs to unload", "解放できるタブはありません", "没有可释放的标签页").into() } else { trf!("Tabs unloaded: {n}", "{n}個のタブを解放しました", "已释放 {n} 个标签页") });
@@ -4676,6 +4723,7 @@ impl App {
                     }
                 }
                 if whole {
+                    self.downloads.stop(true, true);
                     self.helper = Page::None;
                     self.job_busy = false;
                     self.jobs.clear();
@@ -5187,6 +5235,15 @@ impl App {
                     self.open(u, How::Tab);
                 }
             }
+            Ev::Shut(ids) => {
+                let [open, secret] = self.last_live(&ids);
+                self.downloads.stop(open, secret);
+                self.end_tabs(ids);
+                self.redraw();
+                if self.pal.open {
+                    self.refresh_palette();
+                }
+            }
             Ev::Quit => {
                 if self.alone {
                     self.save_session();
@@ -5583,19 +5640,18 @@ fn cut_by_closing(hwnd: HWND) -> Vec<String> {
         let Ok(mut apps) = a.try_borrow_mut() else { return vec![] };
         let Some(i) = apps.iter().position(|a| a.hwnd == hwnd) else { return vec![] };
         enter(&mut apps, i);
-        let lives = |secret: Option<bool>| apps.iter().enumerate().any(|(j, a)| j != i && secret.is_none_or(|s| a.secret == s) && a.tabs.iter().any(|t| t.live().is_some()));
-        let (any, private) = (lives(None), lives(Some(true)));
-        let d = &mut apps[i].downloads;
-        let mut files = if any { vec![] } else { d.running(false) };
-        if !private {
-            files.extend(d.running(true));
-        }
-        files
+        apps[i].others = others(&apps, i);
+        let a = &mut apps[i];
+        let ids: Vec<TabId> = a.tabs.iter().map(|t| t.id).collect();
+        a.cut_by_closing(&ids)
     })
 }
 
 fn may_close(hwnd: HWND) -> bool {
-    let files = cut_by_closing(hwnd);
+    stop_downloads(hwnd, cut_by_closing(hwnd), tr!("Closing the window now stops the download.", "今ウィンドウを閉じると、ダウンロードは途中で止まります。", "现在关闭窗口，下载将会中断。"))
+}
+
+fn stop_downloads(hwnd: HWND, files: Vec<String>, why: &str) -> bool {
     if files.is_empty() {
         return true;
     }
@@ -5609,7 +5665,7 @@ fn may_close(hwnd: HWND) -> bool {
     if files.len() > 3 {
         names += &trf!("\n- and {} more", "\n・ほか {} 個", "\n・另有 {} 个", files.len() - 3);
     }
-    let s = trf!("Still downloading:\n{names}\n\nClosing the window now stops the download.", "ダウンロード中のファイルがあります。\n{names}\n\n今ウィンドウを閉じると、ダウンロードは途中で止まります。", "以下文件正在下载：\n{names}\n\n现在关闭窗口，下载将会中断。");
+    let s = trf!("Still downloading:\n{names}\n\n{why}", "ダウンロード中のファイルがあります。\n{names}\n\n{why}", "以下文件正在下载：\n{names}\n\n{why}");
     ask_or(hwnd, &s, Some(tr!("Close anyway", "閉じる", "仍要关闭")), tr!("Keep downloading (Esc)", "ダウンロードを続ける（Esc）", "继续下载（Esc）"))
 }
 
@@ -5739,6 +5795,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_PROBE => {
                 for (w, u, r) in secure::DONE.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default() {
                     post(Ev::Probed(w, u, r));
+                }
+                return LRESULT(0);
+            }
+            WM_SHUT => {
+                let asked = with(hwnd, |a| {
+                    let ids = std::mem::take(&mut a.shut);
+                    (a.cut_by_closing(&ids), ids)
+                });
+                if let Some((files, ids)) = asked
+                    && !ids.is_empty()
+                    && stop_downloads(hwnd, files, tr!("Closing the tab now stops the download.", "今タブを閉じると、ダウンロードは途中で止まります。", "现在关闭标签页，下载将会中断。"))
+                {
+                    post(Ev::Shut(ids));
                 }
                 return LRESULT(0);
             }
