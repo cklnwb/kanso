@@ -80,7 +80,7 @@ pub enum Ev {
     StoreRemove(Wid),
     StoreDone(Option<(PathBuf, String)>, String),
     Download(Wid, i32),
-    DownloadNew(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation),
+    DownloadNew(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation, bool),
     Suspended(Wid, bool),
     Crashed(Wid, bool),
     Links(Wid, String),
@@ -157,7 +157,7 @@ impl Ev {
 
     fn anywhere(&self) -> bool {
         use Ev::*;
-        matches!(self, Controller(..) | EnvReady(_) | IconsReady | StoreDone(..) | DownloadNew(_) | ExtAdded(..) | ExtRemoved(..) | AdBlockReady(_))
+        matches!(self, Controller(..) | EnvReady(_) | IconsReady | StoreDone(..) | DownloadNew(..) | ExtAdded(..) | ExtRemoved(..) | AdBlockReady(_))
     }
 
     fn quiet(&self) -> bool {
@@ -196,6 +196,7 @@ const WM_PROBE: u32 = WM_APP + 9;
 const WM_DRAG: u32 = WM_APP + 10;
 const WM_UPDATE: u32 = WM_APP + 11;
 const TIMER: usize = 1;
+const SECRET: [u8; 3] = [0x5F, 0x4B, 0x8B];
 const FOCUS_TIMER: usize = 2;
 
 pub fn post(e: Ev) {
@@ -312,6 +313,19 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
             }
             return;
         }
+        Ev::OpenExternal(u) if apps[i].secret => {
+            match apps.iter().position(|a| !a.secret) {
+                Some(j) => step(apps, j, Ev::OpenExternal(u)),
+                None => {
+                    spawn(apps, i, false);
+                    let j = apps.len() - 1;
+                    if !apps[j].secret {
+                        step(apps, j, Ev::OpenExternal(u));
+                    }
+                }
+            }
+            return;
+        }
         _ => {}
     }
     enter(apps, i);
@@ -320,12 +334,16 @@ fn step(apps: &mut Vec<App>, i: usize, e: Ev) {
     let words = matches!(e, Ev::Setting(settings::Id::Language, _));
     let (quiet, env) = (e.quiet(), matches!(e, Ev::EnvReady(_)));
     apps[i].alone = apps.len() == 1;
+    apps[i].last = !apps.iter().enumerate().any(|(j, a)| j != i && !a.secret);
     apps[i].handle(e);
     if std::mem::take(&mut apps[i].gone) {
         return remove(apps, i);
     }
     if let Some((id, p)) = apps[i].tear.take() {
         return tear(apps, i, id, p);
+    }
+    if let Some(secret) = apps[i].spawn.take() {
+        return spawn(apps, i, secret);
     }
     if fresh {
         apps[i].refresh_settings();
@@ -399,7 +417,10 @@ fn remove(apps: &mut Vec<App>, i: usize) {
     }
     b.saved.retain(|s| s.0 != hwnd.0 as isize);
     b.save = true;
-    let _old = apps.remove(i);
+    let old = apps.remove(i);
+    if old.secret && !apps.iter().any(|a| a.secret) {
+        apps.iter_mut().for_each(|a| a.downloads.end_secret());
+    }
     if DRAG.get() != hwnd {
         unsafe {
             let _ = DestroyWindow(hwnd);
@@ -443,6 +464,36 @@ fn tear(apps: &mut Vec<App>, i: usize, id: TabId, p: POINT) {
     }
 }
 
+fn spawn(apps: &mut Vec<App>, i: usize, secret: bool) {
+    let a = &mut apps[i];
+    let mut look = a.session();
+    look.groups.clear();
+    if let Some([x, y, w, h]) = look.window {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetMonitorInfoW(MonitorFromWindow(a.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+        }
+        let (d, m) = (a.bar.lh * 3 / 2, mi.rcWork);
+        let next = |v: i32, n: i32, from: i32, to: i32| if v + d + n > to { from } else { v + d };
+        look.window = Some([next(x, w, m.left, m.right), next(y, h, m.top, m.bottom), w, h]);
+    }
+    let blank = Tab::new(next_id(), String::new(), String::new());
+    let Ok(mut b) = (unsafe { a.sibling(&look, vec![blank], None) }) else { return a.say(tr!("Could not create the window", "ウィンドウを作れませんでした", "无法创建窗口")) };
+    (b.two_rows, b.secret) = (a.two_rows, secret);
+    let hwnd = b.hwnd;
+    apps.push(b);
+    let j = apps.len() - 1;
+    enter(apps, j);
+    apps[j].load_sites();
+    apps[j].update_caption();
+    apps[j].save = true;
+    unsafe {
+        put_back(hwnd, &look);
+        reveal(hwnd, look.maximized);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
 fn dock(apps: &mut Vec<App>, i: usize) {
     let hwnd = apps[i].hwnd;
     if DRAG.get() != hwnd || apps[i].listed().count() != 1 {
@@ -453,6 +504,9 @@ fn dock(apps: &mut Vec<App>, i: usize) {
     let mut c = p;
     unsafe {
         let _ = ScreenToClient(apps[j].hwnd, &mut c);
+    }
+    if apps[i].secret != apps[j].secret {
+        return;
     }
     enter(apps, j);
     let b = &apps[j];
@@ -785,6 +839,9 @@ struct App {
     groups: Vec<Group>,
     keep: Vec<String>,
     closed: Vec<(String, String)>,
+    secret: bool,
+    secret_closed: Vec<(String, String)>,
+    spawn: Option<bool>,
     pal: Palette,
     addr: Address,
     minimized: bool,
@@ -827,6 +884,7 @@ struct App {
     grip: Option<(i32, i32)>,
     carried: bool,
     alone: bool,
+    last: bool,
     gone: bool,
 }
 
@@ -1168,6 +1226,9 @@ impl App {
                 fetching: false,
                 keep: vec![],
                 closed: vec![],
+                secret: false,
+                secret_closed: vec![],
+                spawn: None,
                 minimized: false,
                 fullscreen: None,
                 page_full: None,
@@ -1210,6 +1271,7 @@ impl App {
                 grip: None,
                 carried: false,
                 alone: true,
+                last: true,
                 gone: false,
                 cfg,
                 keys,
@@ -1223,7 +1285,9 @@ impl App {
     unsafe fn sibling(&self, ses: &Session, tabs: Vec<Tab>, layout: Option<Node>) -> windows::core::Result<App> {
         unsafe {
             let hwnd = make_window(&self.profile)?;
-            App::make(hwnd, self.profile.clone(), self.store.blank(), self.cfg.clone(), self.keys.clone(), self.theme.clone(), ses, tabs, layout)
+            let mut app = App::make(hwnd, self.profile.clone(), self.store.blank(), self.cfg.clone(), self.keys.clone(), self.theme.clone(), ses, tabs, layout)?;
+            app.secret = self.secret;
+            Ok(app)
         }
     }
 
@@ -1542,7 +1606,8 @@ impl App {
         let tabs_x = left(k + r).x + cw / 4 + shift;
         let end = if two { b.x + b.w } else { self.caption_buttons(strip)[0].1.x };
         let menu = Rc4 { x: end - s - cw / 2, y, w: s, h: s };
-        let profile = Rc4 { x: menu.x - s - cw / 4, ..menu };
+        let pw = if self.secret && b.w > 90 * cw { text_width(&self.bar, self.secret_name()) + lh + 4 * cw } else { s };
+        let profile = Rc4 { x: menu.x - pw - cw / 4, w: pw, ..menu };
         let books = Rc4 { x: profile.x - s - cw / 4, ..menu };
         let downloads = Rc4 { x: books.x - s - cw / 4, ..menu };
         let ext = Rc4 { x: downloads.x - s - cw / 4, ..menu };
@@ -1885,7 +1950,7 @@ impl App {
             if self.listed().any(|o| o.id != id && !o.pinned) {
                 v.push(item("", tr!("Close other tabs", "ほかのタブを閉じる", "关闭其他标签页"), Pick::TabOthers(id)));
             }
-            if !self.closed.is_empty() {
+            if !(if self.secret { &self.secret_closed } else { &self.closed }).is_empty() {
                 v.push(Item::new("\u{E7A7}", tr!("Reopen closed tab", "閉じたタブを開き直す", "重新打开关闭的标签页"), self.keys.name(Action::TabReopen), Kind::Do(Pick::Act(Action::TabReopen))));
             }
             v
@@ -1983,9 +2048,10 @@ impl App {
         let Some(t) = self.tab(id) else { return };
         if !t.url.is_empty() {
             let e = (t.url.clone(), t.title.clone());
-            self.closed.push(e);
-            if self.closed.len() > 50 {
-                self.closed.remove(0);
+            let list = if self.secret { &mut self.secret_closed } else { &mut self.closed };
+            list.push(e);
+            if list.len() > 50 {
+                list.remove(0);
             }
         }
         if self.layout.contains(id) {
@@ -2098,7 +2164,7 @@ impl App {
             }));
             Ok(())
         }));
-        if let Err(e) = unsafe { create_page(env, self.hwnd, &self.profile.id, &h) } {
+        if let Err(e) = unsafe { create_page(env, self.hwnd, &self.profile.id, self.secret && w != HELPER, &h) } {
             post(Ev::Controller(w, Err(web::start_error(&e))));
         }
     }
@@ -2123,7 +2189,7 @@ impl App {
         let keys = self.keys.clone();
         let back = self.cur(w).map(|t| t.at.clone()).filter(|a| a.1 > 0 && self.tab(w.0).is_some_and(|t| t.url == a.0));
         let still = self.cur(w).map(|t| t.pending.as_ref().map_or_else(|| t.url.clone(), NewWindow::url)).filter(|u| video::plays(u));
-        let o = PageOptions { dark: self.page_scheme(), save_passwords: self.cfg.general.save_passwords, back, still };
+        let o = PageOptions { dark: self.page_scheme(), save_passwords: self.cfg.general.save_passwords && !self.secret, secret: self.secret, back, still };
         let size = self.inner(self.areas().panes);
         let hwnd = self.hwnd;
         let Some(t) = self.cur(w) else {
@@ -2232,6 +2298,7 @@ impl App {
                 }
             }
         }
+        self.keep_secret(&mut gone);
         let freed = !gone.is_empty();
         for id in gone {
             self.discard(id);
@@ -2244,6 +2311,12 @@ impl App {
                 self.trim_gap = if self.trimmed.is_some() { (self.trim_gap * 2).min(300) } else { TRIM_GAP };
                 self.trimmed = Some(Instant::now());
             }
+        }
+    }
+
+    fn keep_secret(&self, gone: &mut Vec<TabId>) {
+        if self.secret && !self.tabs.iter().any(|t| t.live().is_some() && !gone.contains(&t.id)) {
+            gone.pop();
         }
     }
 
@@ -2441,8 +2514,13 @@ impl App {
         self.redraw();
     }
 
+    fn secret_name(&self) -> &'static str {
+        tr!("Private", "シークレット", "无痕")
+    }
+
     fn update_caption(&self) {
         let who = if self.profile.id.is_empty() { String::new() } else { trf!(" ({})", "（{}）", "（{}）", self.profile.name) };
+        let who = if self.secret { trf!("{} (Private)", "{}（シークレット）", "{}（无痕）", who) } else { who };
         let t = wide(&format!("{} - Kanso{who}", self.focused().name()));
         unsafe {
             let _ = SetWindowTextW(self.hwnd, PCWSTR(t.as_ptr()));
@@ -2661,10 +2739,20 @@ impl App {
         if b.address.w > 0 {
             p.pill(b.address, if self.hot == Hit::Address && !self.addr.open { mix(c.bar, c.text, 0.06) } else { c.bar });
         }
-        let dot = center(b.profile, p.f.lh);
-        p.round(dot, dot.w, profile_color(&self.profile));
-        let head: String = self.profile.name.chars().take(1).collect();
-        p.text_center(dot, &head, [0xFF; 3]);
+        if self.secret {
+            let q = Rc4 { y: b.profile.y + (b.profile.h - p.f.lh * 7 / 6) / 2, h: p.f.lh * 7 / 6, ..b.profile };
+            p.pill(q, SECRET);
+            let ic = if q.w > 2 * q.h { Rc4 { x: q.x + cw, w: p.f.lh, ..q } } else { q };
+            p.glyph(ic, "\u{E727}", [0xFF; 3], true);
+            if q.w > 2 * q.h {
+                p.text(Rc4 { x: ic.x + ic.w + cw / 2, w: q.x + q.w - ic.x - ic.w - cw / 2, ..q }, self.secret_name(), [0xFF; 3]);
+            }
+        } else {
+            let dot = center(b.profile, p.f.lh);
+            p.round(dot, dot.w, profile_color(&self.profile));
+            let head: String = self.profile.name.chars().take(1).collect();
+            p.text_center(dot, &head, [0xFF; 3]);
+        }
         if self.addr.open || b.address.w == 0 {
             return;
         }
@@ -3058,6 +3146,7 @@ impl App {
 
     fn load_sites(&mut self) {
         self.tiles = match self.cfg.general.new_tab() {
+            _ if self.secret => vec![],
             1 => self.store.frequent(SITES),
             2 => books::pages(&self.store.bookmarks).into_iter().take(SITES).map(|b| (b.url.clone(), b.name().to_string())).collect(),
             _ => vec![],
@@ -3355,7 +3444,23 @@ impl App {
             }
             p.text_center(Rc4 { x: q.x + cw, y: q.y + q.h - lh * 3 / 2, w: q.w - 2 * cw, h: lh }, name, p.c.text);
         }
-        if self.cfg.general.shortcuts {
+        if self.secret {
+            let lines = [
+                (tr!("Private window", "シークレットウィンドウ", "无痕窗口"), p.c.text),
+                (tr!("Pages you visit, searches and tabs are not recorded in Kanso.", "見たページ・検索・タブは、Kanso に記録されません。", "Kanso 不会记录您访问的网页、搜索和标签页。"), p.c.dim),
+                (tr!("Sign-ins and cookies are deleted when you close all private windows.", "サインインと Cookie は、シークレットウィンドウをすべて閉じると消えます。", "关闭所有无痕窗口后，登录状态和 Cookie 会被删除。"), p.c.dim),
+                (tr!("Downloaded files and new bookmarks stay on this PC.", "ダウンロードしたファイルと、追加したブックマークは残ります。", "下载的文件和新增的书签会保留在此电脑上。"), p.c.dim),
+                (tr!("Extensions and the ad blocker do not work here.", "拡張機能と広告ブロックは、ここでは働きません。", "扩展程序和广告拦截在此不起作用。"), p.c.dim),
+                (tr!("Websites, your workplace or your internet provider may still see what you do.", "見たサイト・会社や学校・回線の会社には、見たことが分かる場合があります。", "网站、单位或网络服务商仍可能看到您的活动。"), p.c.dim),
+            ];
+            for (i, (s, c)) in lines.into_iter().enumerate() {
+                let y = q.y + q.h + lh + i as i32 * lh * 3 / 2;
+                if y + lh < r.y + r.h {
+                    p.text_center(Rc4 { x: r.x + cw, y, w: r.w - 2 * cw, h: lh }, s, c);
+                }
+            }
+        }
+        if self.cfg.general.shortcuts && !self.secret {
             p.with_font(&self.pal_font, |p| self.draw_shortcuts(p, r, &sites));
         }
     }
@@ -3423,6 +3528,9 @@ impl App {
         let items = vec![
             named("\u{E80F}", tr!("Home", "ホーム", "主页"), TabNew),
             named("\u{E7A7}", tr!("Reopen closed tab", "閉じたタブを開き直す", "重新打开关闭的标签页"), TabReopen),
+            Item::line(),
+            named("\u{E78B}", tr!("New window", "新しいウィンドウ", "新窗口"), WindowNew),
+            named("\u{E727}", tr!("New private window", "新しいシークレットウィンドウ", "新建无痕窗口"), WindowSecret),
             Item::line(),
             Item::new("\u{E71E}", tr!("Zoom", "ズーム", "缩放"), "", Kind::Zoom(self.zoom_text())),
             Item::line(),
@@ -3538,7 +3646,7 @@ impl App {
             .map(|t| TabInfo { id: t.id, title: t.name().into(), url: t.url.clone(), current: t.id == self.focus })
             .collect();
         let profiles = if self.pal.mode == Mode::Profiles { self.store.all_profiles() } else { vec![] };
-        let s = Source { tabs, store: &self.store, keys: &self.keys, search: &self.cfg.general.search, own_search: &self.cfg.general.own_search, profiles, logins: &self.logins, themes: theme::names(&self.cfg.theme), theme: &self.theme, fonts: &self.fonts, font: &self.cfg.theme.font, startup: self.store.startup(self.cfg.general.restore), added: &self.added, found: &self.found, downloads: &self.downloads.list, profile: &self.profile.id };
+        let s = Source { tabs, store: &self.store, keys: &self.keys, search: &self.cfg.general.search, own_search: &self.cfg.general.own_search, profiles, logins: &self.logins, themes: theme::names(&self.cfg.theme), theme: &self.theme, fonts: &self.fonts, font: &self.cfg.theme.font, startup: self.store.startup(self.cfg.general.restore), added: &self.added, found: &self.found, downloads: &self.downloads.list, secret: self.secret, profile: &self.profile.id };
         self.pal.refresh(&s);
     }
 
@@ -3711,7 +3819,7 @@ impl App {
             Page::Live { wv, .. } => Some(wv),
             _ => None,
         };
-        let Some(wv) = self.tabs.iter().find_map(|t| t.live()).map(|l| l.1).or(helper).cloned() else {
+        let Some(wv) = self.tabs.iter().filter(|_| !self.secret).find_map(|t| t.live()).map(|l| l.1).or(helper).cloned() else {
             match self.env_state {
                 Env::None => self.start_env(),
                 Env::Ready if matches!(self.helper, Page::None) => {
@@ -4101,7 +4209,7 @@ impl App {
     fn apply_save_passwords(&self) {
         for t in &self.tabs {
             if let Some((_, wv)) = t.live() {
-                web::set_save_passwords(wv, self.cfg.general.save_passwords);
+                web::set_save_passwords(wv, self.cfg.general.save_passwords && !self.secret);
             }
         }
     }
@@ -4325,7 +4433,7 @@ impl App {
             },
             HistoryClear => self.show_palette(Mode::ConfirmClear, ""),
             TabClose => self.close_tab(self.focus),
-            TabReopen => match self.closed.pop() {
+            TabReopen => match if self.secret { self.secret_closed.pop() } else { self.closed.pop() } {
                 Some((u, t)) => {
                     let id = self.add_tab(u, t);
                     self.join(id, 0);
@@ -4355,6 +4463,8 @@ impl App {
                     self.focus_page();
                 }
             }
+            WindowNew => self.spawn = Some(false),
+            WindowSecret => self.spawn = Some(true),
             TabPin => {
                 self.pin(self.focus);
                 self.redraw();
@@ -4495,7 +4605,7 @@ impl App {
                 self.arrange();
             }
             FreeMemory => {
-                let ids: Vec<TabId> = self
+                let mut ids: Vec<TabId> = self
                     .tabs
                     .iter()
                     .filter(|t| {
@@ -4503,6 +4613,7 @@ impl App {
                     })
                     .map(|t| t.id)
                     .collect();
+                self.keep_secret(&mut ids);
                 let n = ids.len();
                 ids.into_iter().for_each(|id| self.discard(id));
                 self.say(&if n == 0 { tr!("No tabs to unload", "解放できるタブはありません", "没有可释放的标签页").into() } else { trf!("Tabs unloaded: {n}", "{n}個のタブを解放しました", "已释放 {n} 个标签页") });
@@ -4524,6 +4635,10 @@ impl App {
             return;
         }
         t.recorded = t.url.clone();
+        if self.secret {
+            return;
+        }
+        let Some(t) = self.cur(w) else { return };
         let (u, n) = (video::page(&t.url), t.title.clone());
         self.store.visit(&u, &n);
     }
@@ -4651,7 +4766,7 @@ impl App {
             }
             Ev::Favicon(w, src, png) => {
                 let i = Icon::from_bytes(&png);
-                if i.is_some() && books::pages(&self.store.bookmarks).iter().any(|b| search::host(&b.url) == search::host(&src)) {
+                if i.is_some() && !self.secret && books::pages(&self.store.bookmarks).iter().any(|b| search::host(&b.url) == search::host(&src)) {
                     self.icons.put(&src, &png);
                 }
                 if let Some(t) = self.cur(w) {
@@ -4768,8 +4883,8 @@ impl App {
                 self.redraw();
                 self.refresh_downloads();
             }
-            Ev::DownloadNew(op) => {
-                self.downloads.start(op);
+            Ev::DownloadNew(op, secret) => {
+                self.downloads.start(op, secret);
                 self.redraw();
                 self.refresh_downloads();
             }
@@ -5333,7 +5448,10 @@ impl App {
                             let _ = ctl.Close();
                         }
                     }
-                } else {
+                } else if !self.secret {
+                    if self.last {
+                        self.save_session();
+                    }
                     self.closed.extend(self.tabs.iter().filter(|t| !t.url.is_empty()).map(|t| (t.url.clone(), t.title.clone())));
                     let n = self.closed.len().saturating_sub(50);
                     self.closed.drain(..n);
@@ -5387,6 +5505,9 @@ impl App {
     }
 
     fn save_session(&mut self) {
+        if self.secret {
+            return;
+        }
         let (me, s) = (self.hwnd.0 as isize, self.session());
         match self.saved.iter_mut().find(|o| o.0 == me) {
             Some(o) => o.1 = s,
@@ -5400,15 +5521,20 @@ impl App {
 }
 
 unsafe fn create_page(
-    env: &ICoreWebView2Environment, hwnd: HWND, profile: &str, done: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    env: &ICoreWebView2Environment, hwnd: HWND, profile: &str, secret: bool, done: &ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
 ) -> windows::core::Result<()> {
     unsafe {
-        if profile.is_empty() {
+        if profile.is_empty() && !secret {
             return env.CreateCoreWebView2Controller(hwnd, done);
         }
         let env: ICoreWebView2Environment10 = env.cast()?;
         let o = env.CreateCoreWebView2ControllerOptions()?;
-        o.SetProfileName(&HSTRING::from(profile))?;
+        if !profile.is_empty() {
+            o.SetProfileName(&HSTRING::from(profile))?;
+        }
+        if secret {
+            o.SetIsInPrivateModeEnabled(true)?;
+        }
         env.CreateCoreWebView2ControllerWithOptions(hwnd, &o, done)
     }
 }

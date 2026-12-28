@@ -142,6 +142,7 @@ pub fn mods() -> u8 {
 pub struct PageOptions {
     pub dark: Option<bool>,
     pub save_passwords: bool,
+    pub secret: bool,
     pub back: Option<(String, i32)>,
     pub still: Option<String>,
 }
@@ -363,13 +364,14 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
             let _ = w.SetDefaultDownloadDialogCornerAlignment(COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT_TOP_RIGHT);
             let _ = w.SetDefaultDownloadDialogMargin(windows::Win32::Foundation::POINT { x: 20, y: 8 });
         }
+        let secret = o.secret;
         if let Ok(w) = wv.cast::<ICoreWebView2_4>() {
             w.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |_, a| {
                     let Some(a) = a else { return Ok(()) };
                     let op = a.DownloadOperation()?;
                     post(Ev::Download(id, 1));
-                    post_tab(id.0, Ev::DownloadNew(op.clone()));
+                    post_tab(id.0, Ev::DownloadNew(op.clone(), secret));
                     let running = std::cell::Cell::new(true);
                     let mut t = 0i64;
                     op.add_StateChanged(

@@ -49,6 +49,8 @@ From the left, the top row has the home button, back and forward (only when they
 - To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The reload button then moves from the tabs to the left end of that row. The bookmarks bar can be shown with either layout
 - Press the home button or `Ctrl+T` for the home page, then just type to search or enter a URL. It opens in a new tab. Home itself is always there and takes no space among the tabs, and its address bar is in the page instead of the top row
 - Select text on a page and right-click it to search for it in a new tab
+- `Ctrl+N` opens a new window. `Ctrl+Shift+N` opens a private window, marked in purple: history, searches, tabs and the download list are not saved, and sign-ins and cookies are deleted when all private windows are closed. Downloaded files and new bookmarks stay. Extensions and the ad blocker do not work in private windows
+- Tabs cannot be dragged between normal and private windows. Links from other apps always open in a normal window
 - Right-click a tab to reload it, pin it, put it in a group, close it or close the others
 - Pinned tabs show only their icon next to the home button. They stay out of "Close other tabs" and come back at every start, even when only the home page is set to open
 - Tab groups have a name and a color. Click the name to hide or show the group's tabs, and right-click it to rename it, change the color, ungroup or close it. Dragging a tab in between a group's tabs adds it to the group. A tab moved to another window leaves its group
@@ -227,6 +229,8 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Open a URL or search | `Ctrl+L` | `open` |
 | Choose a link on the page | `Ctrl+G` | `links` |
 | Open home | `Ctrl+T` | `tab_new` |
+| New window | `Ctrl+N` | `window_new` |
+| New private window | `Ctrl+Shift+N` | `window_secret` |
 | Import passwords and bookmarks | None | `import` |
 | Open settings | `Ctrl+,` | `settings` |
 | Change theme (colors) | None | `themes` |

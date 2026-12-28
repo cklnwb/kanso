@@ -11,6 +11,8 @@ pub struct Got {
     pub path: String,
     done: bool,
     #[serde(skip)]
+    pub secret: bool,
+    #[serde(skip)]
     running: bool,
     #[serde(skip)]
     op: Option<ICoreWebView2DownloadOperation>,
@@ -75,8 +77,8 @@ impl Downloads {
         self.list.iter().any(|g| g.running)
     }
 
-    pub fn start(&mut self, op: ICoreWebView2DownloadOperation) {
-        self.list.insert(0, Got { path: path_of(&op).unwrap_or_default(), done: false, running: true, op: Some(op) });
+    pub fn start(&mut self, op: ICoreWebView2DownloadOperation, secret: bool) {
+        self.list.insert(0, Got { path: path_of(&op).unwrap_or_default(), done: false, secret, running: true, op: Some(op) });
         self.list.truncate(MAX);
         self.update();
     }
@@ -103,8 +105,13 @@ impl Downloads {
         self.save();
     }
 
+    pub fn end_secret(&mut self) {
+        self.list.retain(|g| !g.secret);
+    }
+
     fn save(&self) {
-        if let Ok(v) = serde_json::to_vec_pretty(&self.list) {
+        let list: Vec<&Got> = self.list.iter().filter(|g| !g.secret).collect();
+        if let Ok(v) = serde_json::to_vec_pretty(&list) {
             let _ = write_safely(&self.file, &v);
         }
     }
@@ -122,9 +129,12 @@ mod tests {
         let f = d.join("a.bin");
         std::fs::write(&f, vec![0; 2500]).unwrap();
         for (p, done) in [(f.to_string_lossy().to_string(), true), ("C:\\x\\b.zip".into(), false), ("C:\\x\\c.zip".into(), true)] {
-            a.list.push(Got { path: p, done, running: false, op: None });
+            a.list.push(Got { path: p, done, secret: false, running: false, op: None });
         }
+        a.list.push(Got { path: "C:\\x\\secret.zip".into(), done: true, secret: true, running: false, op: None });
         a.save();
+        a.end_secret();
+        assert_eq!(a.list.len(), 3);
         let mut b = Downloads::load(&d);
         let v: Vec<_> = b.list.iter().map(|g| (g.name().to_string(), g.state())).collect();
         assert_eq!(v, [("a.bin", "2 KB"), ("b.zip", "Interrupted"), ("c.zip", "File missing")].map(|x| (x.0.to_string(), x.1.to_string())));

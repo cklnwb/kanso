@@ -132,6 +132,7 @@ pub struct Source<'a> {
     pub added: &'a [Added],
     pub found: &'a [Found],
     pub downloads: &'a [crate::downloads::Got],
+    pub secret: bool,
     pub profile: &'a str,
 }
 
@@ -485,7 +486,7 @@ impl Palette {
                 v
             }
             Mode::Downloads => {
-                let list = s.downloads.iter().filter(|g| score(q, g.name(), "", false).is_some());
+                let list = s.downloads.iter().filter(|g| g.secret == s.secret && score(q, g.name(), "", false).is_some());
                 let list = list.map(|g| Item { what: What::Got(g.path.clone()), tag: "", title: g.name().into(), sub: g.state() });
                 let dir = Item { what: What::GotDir, tag: "", title: tr!("Open the downloads folder", "保存先のフォルダーを開く", "打开下载文件夹").into(), sub: String::new() };
                 list.chain(std::iter::once(dir).filter(|_| q.is_empty())).collect()
