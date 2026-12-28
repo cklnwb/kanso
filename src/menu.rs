@@ -47,12 +47,17 @@ pub struct Item {
     pub tint: Option<[u8; 3]>,
     pub label: String,
     pub key: String,
+    pub on: Option<bool>,
     pub kind: Kind,
 }
 
 impl Item {
     pub fn new(icon: &'static str, label: &str, key: &str, kind: Kind) -> Self {
-        Item { icon, tint: None, label: label.into(), key: key.into(), kind }
+        Item { icon, tint: None, label: label.into(), key: key.into(), on: None, kind }
+    }
+
+    pub fn switch(self, on: bool) -> Self {
+        Item { on: Some(on), ..self }
     }
 
     pub fn tint(self, c: [u8; 3]) -> Self {
@@ -170,6 +175,11 @@ impl Menu {
                     }
                     let (more, less) = (z[1].1, z[2].1);
                     p.text_center(Rc4 { x: less.x + less.w, w: more.x - less.x - less.w, ..r }, now, c.text);
+                }
+                _ if it.on.is_some() => {
+                    let s = lh * 3 / 4;
+                    let b = Rc4 { x: r.x + r.w - 2 * cw - (lh + s) / 2, y: r.y + (r.h - s) / 2, w: s, h: s };
+                    p.tick(b, it.on == Some(true), false, if m.sel == Some(i) { c.line } else { c.panel });
                 }
                 _ => {
                     p.text_right(text, &it.key, c.dim);

@@ -118,14 +118,7 @@ impl Picker {
         }
         let s = lh;
         let b = Rc4 { x: r.x + lh * 2 / 3, y: r.y + (r.h - s) / 2, w: s, h: s };
-        p.round(b, lh / 3, if self.ask { c.accent } else { c.dim });
-        if self.ask {
-            let on = if c.accent.iter().map(|v| *v as u32).sum::<u32>() > 420 { [0x10; 3] } else { [0xFF; 3] };
-            p.glyph(b, "\u{E73E}", on, false);
-        } else {
-            let g = (lh / 12).max(1);
-            p.round(Rc4 { x: b.x + g, y: b.y + g, w: s - 2 * g, h: s - 2 * g }, lh / 3, c.bg);
-        }
+        p.tick(b, self.ask, false, if self.sel == self.profiles.len() + 1 { c.bar } else { c.bg });
         p.text(Rc4 { x: b.x + s + lh / 2, w: r.x + r.w - b.x - s - lh / 2, ..r }, ask_label(), c.text);
         if !self.ask {
             p.text_center(line(r.y + r.h + lh / 4), tr!("To turn it back on, open “…” at the top right, then Settings", "戻すときは、右上の「…」の「設定」から選びます", "要恢复，请从右上角“…”的“设置”中选择"), c.dim);

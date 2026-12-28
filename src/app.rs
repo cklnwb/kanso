@@ -1861,7 +1861,7 @@ impl App {
         use menu::{Item, Kind, Pick};
         const DOT: &str = "\u{E91F}";
         let item = |icon, label: &str, p| Item::new(icon, label, "", Kind::Do(p));
-        let stay = |on: bool, p| Item::new("\u{E72E}", tr!("Never unload", "アンロードしない", "不释放"), if on { "\u{2713}" } else { "" }, Kind::Do(p));
+        let stay = |on: bool, p| Item::new("\u{E72E}", tr!("Never unload", "アンロードしない", "不释放"), "", Kind::Do(p)).switch(on);
         let h = self.hit(x, y);
         let items = if let Hit::Group(g) = h {
             let Some(now) = self.group(g).map(|g| g.color % groups::COLORS.len()) else { return false };

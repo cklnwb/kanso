@@ -179,9 +179,10 @@ fn places(f: &Font, rows: &[&Row], x: i32, w: i32) -> (Vec<Place>, i32) {
         let used = match &r.control {
             Control::Choice(..) => 0,
             Control::Switch(on) => {
-                let sw = Rc4 { x: x + w - lh * 7 / 4, y: mid(lh * 9 / 10), w: lh * 7 / 4, h: lh * 9 / 10 };
+                let s = lh * 9 / 10;
+                let sw = Rc4 { x: x + w - s, y: mid(s), w: s, h: s };
                 spots.push((Change::Turn(!on), sw));
-                sw.w + text_width(f, tr!("Off", "オフ", "关")) + 2 * cw
+                s
             }
             Control::Step(v, ..) => {
                 let v = (text_width(f, v) + 2 * cw).max(12 * cw);
@@ -349,12 +350,7 @@ impl Settings {
                         p.text_center(t, &v[*j], if on { on_accent } else { c.text });
                     }
                     (Control::Switch(on), _) => {
-                        p.round(q, q.h, if *on { c.accent } else if hot { c.dim } else { c.line });
-                        let g = (q.h / 7).max(2);
-                        let d = q.h - 2 * g;
-                        p.round(Rc4 { x: if *on { q.x + q.w - g - d } else { q.x + g }, y: q.y + g, w: d, h: d }, d, if *on { on_accent } else { c.panel });
-                        let t = Rc4 { x: q.x - 11 * cw, w: 10 * cw, ..q };
-                        p.text_right(t, if *on { tr!("On", "オン", "开") } else { tr!("Off", "オフ", "关") }, c.dim);
+                        p.tick(q, *on, hot, c.panel);
                     }
                     (Control::Step(_, less, more), Change::Step(d)) => {
                         let can = if *d < 0 { *less } else { *more };

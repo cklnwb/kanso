@@ -23,6 +23,7 @@ pub const NOTES: &[Note] = &[
         ["Tab groups with a name and a color. Click the group name to hide or show its tabs. The tab you are viewing stays", "タブをグループにまとめて、名前と色を付けられます。グループの名前を押すと、中のタブを隠したり出したりできます。今見ているタブは残ります", "可将标签页分组并设置名称和颜色。点击分组名称可收起或展开其中的标签页，正在查看的标签页会保留"],
         ["Right-click a tab or a group name and choose Never unload to keep it in memory", "タブやグループの名前を右クリックして「アンロードしない」を選ぶと、メモリに残したままにできます", "右键点击标签页或分组名称并选择“不释放”，即可让其保留在内存中"],
         ["Right-click a bookmark and choose Edit link to change where it goes. This also works inside folders", "ブックマークを右クリックして「リンクを編集」を選ぶと、開く先を変えられます。フォルダーの中でも使えます", "右键点击书签并选择“编辑链接”，即可更改其网址，在文件夹内同样可用"],
+        ["On/off settings are now squares: filled when on, only an outline when off", "オン・オフの設定を四角にしました。塗りつぶしがオン、枠だけがオフです", "开关设置改为方框：填满为开，仅有边框为关"],
         ["The bookmark list on the right side was removed", "右側に出るブックマークの一覧をなくしました", "移除了右侧的书签列表"],
         ["The first start asks whether to make Kanso the default browser", "最初に開いたときに、既定のブラウザにするかどうかを聞きます", "首次启动时会询问是否设为默认浏览器"],
         ["YouTube videos wait for you to press play when a tab is opened or Kanso starts", "YouTubeの動画は、タブを開いたときも起動し直したときも、再生を押すまで始まりません", "打开标签页或重新启动时，YouTube 视频会等您按下播放才开始"],

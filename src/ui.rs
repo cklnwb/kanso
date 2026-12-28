@@ -342,6 +342,16 @@ impl Painter<'_> {
         self.round(r, self.f.lh / 2, c);
     }
 
+    pub fn tick(&self, r: Rc4, on: bool, hot: bool, under: Rgb) {
+        let c = self.c;
+        let d = r.h / 2;
+        self.round(r, d, if on { c.accent } else if hot { c.text } else { c.dim });
+        if !on {
+            let g = (r.h / 10).max(1);
+            self.round(Rc4 { x: r.x + g, y: r.y + g, w: r.w - 2 * g, h: r.h - 2 * g }, d - g, under);
+        }
+    }
+
     pub fn with_font(&self, f: &Font, draw: impl FnOnce(&Painter)) {
         unsafe {
             let old = SelectObject(self.dc, f.h.into());
