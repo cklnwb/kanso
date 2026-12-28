@@ -5570,8 +5570,47 @@ unsafe fn is_covered(hwnd: HWND) -> bool {
 }
 
 fn ask(hwnd: HWND, text: &str, yes: Option<&'static str>) -> bool {
+    ask_or(hwnd, text, yes, popup::no_label(yes.is_some()))
+}
+
+fn ask_or(hwnd: HWND, text: &str, yes: Option<&'static str>, no: &'static str) -> bool {
     let look = with(hwnd, |a| (a.colors, list_font(&a.cfg.theme, unsafe { GetDpiForWindow(hwnd) }.max(96))));
-    look.is_some_and(|(c, f)| popup::ask(shelf::window(hwnd).unwrap_or(hwnd), text, yes, c, f))
+    look.is_some_and(|(c, f)| popup::ask(shelf::window(hwnd).unwrap_or(hwnd), text, yes, no, c, f))
+}
+
+fn cut_by_closing(hwnd: HWND) -> Vec<String> {
+    APPS.with(|a| {
+        let Ok(mut apps) = a.try_borrow_mut() else { return vec![] };
+        let Some(i) = apps.iter().position(|a| a.hwnd == hwnd) else { return vec![] };
+        enter(&mut apps, i);
+        let lives = |secret: Option<bool>| apps.iter().enumerate().any(|(j, a)| j != i && secret.is_none_or(|s| a.secret == s) && a.tabs.iter().any(|t| t.live().is_some()));
+        let (any, private) = (lives(None), lives(Some(true)));
+        let d = &mut apps[i].downloads;
+        let mut files = if any { vec![] } else { d.running(false) };
+        if !private {
+            files.extend(d.running(true));
+        }
+        files
+    })
+}
+
+fn may_close(hwnd: HWND) -> bool {
+    let files = cut_by_closing(hwnd);
+    if files.is_empty() {
+        return true;
+    }
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    let mut names = files.iter().take(3).map(|f| trf!("- {}", "・{}", "・{}", f)).collect::<Vec<_>>().join("\n");
+    if files.len() > 3 {
+        names += &trf!("\n- and {} more", "\n・ほか {} 個", "\n・另有 {} 个", files.len() - 3);
+    }
+    let s = trf!("Still downloading:\n{names}\n\nClosing the window now stops the download.", "ダウンロード中のファイルがあります。\n{names}\n\n今ウィンドウを閉じると、ダウンロードは途中で止まります。", "以下文件正在下载：\n{names}\n\n现在关闭窗口，下载将会中断。");
+    ask_or(hwnd, &s, Some(tr!("Close anyway", "閉じる", "仍要关闭")), tr!("Keep downloading (Esc)", "ダウンロードを続ける（Esc）", "继续下载（Esc）"))
 }
 
 fn confirm_store(hwnd: HWND, r: Result<webstore::Fetched, String>) {
@@ -5880,7 +5919,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
             }
             WM_CLOSE => {
-                post(Ev::Quit);
+                if may_close(hwnd) {
+                    post(Ev::Quit);
+                }
                 return LRESULT(0);
             }
             WM_ENDSESSION if wp.0 != 0 => {

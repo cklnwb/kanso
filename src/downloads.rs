@@ -77,6 +77,11 @@ impl Downloads {
         self.list.iter().any(|g| g.running)
     }
 
+    pub fn running(&mut self, secret: bool) -> Vec<String> {
+        self.update();
+        self.list.iter().filter(|g| g.running && g.secret == secret).map(|g| g.name().to_string()).collect()
+    }
+
     pub fn start(&mut self, op: ICoreWebView2DownloadOperation, secret: bool) {
         self.list.insert(0, Got { path: path_of(&op).unwrap_or_default(), done: false, secret, running: true, op: Some(op) });
         self.list.truncate(MAX);

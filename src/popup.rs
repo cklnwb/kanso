@@ -107,6 +107,7 @@ struct Ask {
     hwnd: HWND,
     lines: Vec<String>,
     yes: Option<&'static str>,
+    no: &'static str,
     sel: bool,
     hot: Option<bool>,
     answer: bool,
@@ -118,15 +119,15 @@ thread_local! {
     static S: RefCell<Option<Ask>> = const { RefCell::new(None) };
 }
 
-fn no_label(asks: bool) -> &'static str {
+pub fn no_label(asks: bool) -> &'static str {
     if asks { tr!("Cancel (Esc)", "やめる（Esc）", "取消（Esc）") } else { tr!("Close (Esc)", "閉じる（Esc）", "关闭（Esc）") }
 }
 
-fn buttons(f: &Font, all: Rc4, yes: Option<&str>) -> Vec<(bool, Rc4)> {
+fn buttons(f: &Font, all: Rc4, yes: Option<&str>, no: &str) -> Vec<(bool, Rc4)> {
     let (y, h) = (all.h - f.lh * 3, f.lh * 2);
     let mut x = all.w - 3 * f.cw;
     let mut v = vec![];
-    for (id, t) in [(false, Some(no_label(yes.is_some()))), (true, yes)] {
+    for (id, t) in [(false, Some(no)), (true, yes)] {
         let Some(t) = t else { continue };
         let w = (text_width(f, t) + 5 * f.cw).max(16 * f.cw);
         x -= w;
@@ -143,16 +144,16 @@ impl Ask {
         for (i, t) in self.lines.iter().enumerate() {
             p.text(Rc4 { x: 3 * f.cw, y: f.lh * 3 / 2 + i as i32 * f.lh * 5 / 4, w: all.w - 5 * f.cw, h: f.lh }, t, c.text);
         }
-        for (id, r) in buttons(f, all, self.yes) {
+        for (id, r) in buttons(f, all, self.yes, self.no) {
             let sel = id == self.sel && self.yes.is_some();
             p.pill(r, if sel { c.accent } else if self.hot == Some(id) { c.line } else { c.sel });
-            let t = if id { self.yes.unwrap_or("") } else { no_label(self.yes.is_some()) };
+            let t = if id { self.yes.unwrap_or("") } else { self.no };
             p.text_center(r, t, if sel { on(c.accent) } else { c.text });
         }
     }
 }
 
-pub fn ask(owner: HWND, text: &str, yes: Option<&'static str>, colors: Colors, font: Font) -> bool {
+pub fn ask(owner: HWND, text: &str, yes: Option<&'static str>, no: &'static str, colors: Colors, font: Font) -> bool {
     if S.with(|s| s.try_borrow().map_or(true, |s| s.is_some())) {
         return false;
     }
@@ -168,7 +169,7 @@ pub fn ask(owner: HWND, text: &str, yes: Option<&'static str>, colors: Colors, f
     let h = font.lh * 6 + lines.len() as i32 * font.lh * 5 / 4;
     place(hwnd, owner, w, h);
     border(hwnd, colors);
-    S.set(Some(Ask { hwnd, lines, yes, sel: false, hot: None, answer: false, colors, font }));
+    S.set(Some(Ask { hwnd, lines, yes, no, sel: false, hot: None, answer: false, colors, font }));
     let mut quit = None;
     unsafe {
         let _ = EnableWindow(owner, false);
@@ -199,7 +200,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             let s = c.as_mut().filter(|s| s.hwnd == hwnd)?;
             let at = |s: &Ask| {
                 let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
-                buttons(&s.font, client(hwnd), s.yes).into_iter().find(|b| b.1.contains(x, y)).map(|b| b.0)
+                buttons(&s.font, client(hwnd), s.yes, s.no).into_iter().find(|b| b.1.contains(x, y)).map(|b| b.0)
             };
             match m {
                 WM_PAINT => {
@@ -251,7 +252,7 @@ mod tests {
     #[test]
     fn buttons_stay_inside() {
         let f = Font::new(&crate::store::Theme::default(), 96);
-        let v = buttons(&f, Rc4 { x: 0, y: 0, w: 80 * f.cw, h: 200 }, Some("Delete"));
+        let v = buttons(&f, Rc4 { x: 0, y: 0, w: 80 * f.cw, h: 200 }, Some("Delete"), "Cancel");
         assert!(v.len() == 2 && v[1].1.x > 0 && v[1].1.x + v[1].1.w < v[0].1.x);
     }
 }
