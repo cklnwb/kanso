@@ -192,6 +192,10 @@ pub struct SavedTab {
     pub title: String,
     #[serde(default)]
     pub at: i32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default)]
+    pub group: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -209,6 +213,8 @@ pub struct Session {
     pub books_w: Option<f32>,
     #[serde(default)]
     pub keep: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<crate::groups::Group>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub more: Vec<Session>,
 }

@@ -42,6 +42,8 @@ actions! {
     TabPrev "tab_prev" "Ctrl+Shift+Tab" ["Previous tab", "前のタブへ", "上一个标签页"]
     Tabs "tabs" "Ctrl+Shift+A" ["Search tabs", "タブを検索する", "搜索标签页"]
     TabKeep "tab_keep" "" ["Keep this site in memory, or stop keeping it", "このサイトを常にアクティブにする・戻す", "让此网站始终保持活动，或恢复"]
+    TabPin "tab_pin" "" ["Pin or unpin tab", "タブをピン留めする・外す", "固定或取消固定标签页"]
+    TabGroup "tab_group" "" ["Put the tab in a new group", "タブを新しいグループに入れる", "将标签页加入新分组"]
     Tab1 "tab_1" "Ctrl+1" ["Go to tab 1", "タブ1へ", "转到标签页 1"]
     Tab2 "tab_2" "Ctrl+2" ["Go to tab 2", "タブ2へ", "转到标签页 2"]
     Tab3 "tab_3" "Ctrl+3" ["Go to tab 3", "タブ3へ", "转到标签页 3"]
@@ -89,7 +91,7 @@ pub const GROUPS: [(Text, Text, &[Action]); 7] = {
     use Action::*;
     [
         (["Settings", "設定", "设置"], ["Appearance, search, startup, privacy, memory", "外観・一般・セキュリティ・メモリ", "外观、搜索、启动、安全、内存"], &[Settings]),
-        (["Tabs", "タブ", "标签页"], ["Open, close, reopen, search", "開く・閉じる・開き直す・探す", "打开、关闭、重新打开、搜索"], &[TabNew, TabClose, TabReopen, Tabs, TabNext, TabPrev, TabKeep, FreeMemory]),
+        (["Tabs", "タブ", "标签页"], ["Open, close, reopen, search", "開く・閉じる・開き直す・探す", "打开、关闭、重新打开、搜索"], &[TabNew, TabClose, TabReopen, Tabs, TabNext, TabPrev, TabPin, TabGroup, TabKeep, FreeMemory]),
         (["Page", "ページ", "页面"], ["Reload, downloads, copy URL, full screen", "再読み込み・ダウンロード・URLのコピー・全画面", "重新加载、下载、复制网址、全屏"], &[Open, Back, Forward, Reload, VideoOnly, Links, Downloads, CopyUrl, External, Fullscreen, DevTools]),
         (["Bookmarks and history", "ブックマークと履歴", "书签和浏览记录"], ["Add, organize, search, clear", "追加・一覧・検索・消去", "添加、整理、搜索、清除"], &[BookmarkToggle, BookmarkBar, BookmarkTree, Bookmarks, History, HistoryClear]),
         (

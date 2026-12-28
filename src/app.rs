@@ -19,6 +19,7 @@ use crate::downloads::Downloads;
 use crate::icons::{self, Shape};
 use crate::taskbar;
 use crate::browser;
+use crate::groups::{self, Group};
 use crate::maker;
 use crate::menu;
 use crate::news;
@@ -281,6 +282,7 @@ fn enter(apps: &mut [App], i: usize) {
     if std::mem::replace(&mut a.book_rev, rev) != rev {
         a.book_sel.clear();
         a.renaming.clear();
+        a.naming = None;
         (a.grab, a.band) = (None, None);
         a.clamp_books();
         a.load_sites();
@@ -653,6 +655,8 @@ struct Tab {
     seen: u64,
     recorded: String,
     at: (String, i32),
+    pinned: bool,
+    group: u32,
 }
 
 impl Tab {
@@ -660,7 +664,7 @@ impl Tab {
         Tab {
             id, generation: 0, url, title, page: Page::None, pending: None, loading: false, suspended: false,
             suspending: false, audio: false, dirty: false, downloads: 0, zoom: 1.0, icon: None, icon_png: vec![],
-            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0),
+            error: None, probing: None, warn: None, raised: None, hidden: Some(Instant::now()), settle: None, seen: 0, recorded: String::new(), at: (String::new(), 0), pinned: false, group: 0,
         }
     }
     fn wid(&self) -> Wid {
@@ -695,6 +699,8 @@ enum Hit {
     Tab(TabId),
     TabX(TabId),
     TabR(TabId),
+    Reload,
+    Group(u32),
     Home,
     TabLeft,
     TabRight,
@@ -775,6 +781,8 @@ struct App {
     band: Option<Band>,
     book_sel: Vec<Vec<usize>>,
     renaming: Vec<usize>,
+    naming: Option<u32>,
+    groups: Vec<Group>,
     keep: Vec<String>,
     closed: Vec<(String, String)>,
     pal: Palette,
@@ -975,7 +983,7 @@ fn restored(ses: &Session, seen: &mut HashSet<TabId>) -> (Vec<Tab>, Option<Node>
         .tabs
         .iter()
         .filter(|t| seen.insert(t.id))
-        .map(|t| Tab { at: (t.url.clone(), t.at), ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
+        .map(|t| Tab { at: (t.url.clone(), t.at), pinned: t.pinned, group: t.group, ..Tab::new(t.id, t.url.clone(), t.title.clone()) })
         .collect();
     let mut layout = ses.layout.clone();
     for id in ses.layout.iter().flat_map(|l| l.leaves()) {
@@ -1023,11 +1031,16 @@ unsafe fn start(profile: Profile, arg: Option<String>) -> windows::core::Result<
         let startup = store.startup(cfg.general.restore);
         let back = startup != Startup::Start;
         let mut seen = HashSet::new();
-        let (mut tabs, layout) = if back { restored(&ses, &mut seen) } else { (vec![], None) };
+        let (mut tabs, layout) = if back {
+            restored(&ses, &mut seen)
+        } else {
+            let all: Vec<Tab> = std::iter::once(&ses).chain(&ses.more).flat_map(|s| restored(s, &mut seen).0).collect();
+            (all.into_iter().filter(|t| t.pinned).collect(), None)
+        };
         let more: Vec<_> = ses.more.iter().filter(|_| back).map(|s| (s, restored(s, &mut seen))).filter(|m| !m.1.0.is_empty()).collect();
         NEXT.set(seen.iter().max().unwrap_or(&0) + 1);
         let both = startup == Startup::Both && arg.is_none() && tabs.iter().any(|t| !t.url.is_empty());
-        let layout = if both || tabs.is_empty() {
+        let layout = if both || !back || tabs.is_empty() {
             tabs.push(Tab::new(next_id(), String::new(), String::new()));
             None
         } else {
@@ -1075,6 +1088,7 @@ unsafe fn start(profile: Profile, arg: Option<String>) -> windows::core::Result<
 
 struct TabRow {
     tabs: Vec<(TabId, Rc4)>,
+    chips: Vec<(u32, Rc4)>,
     first: usize,
     left: Option<Rc4>,
     right: Option<Rc4>,
@@ -1090,6 +1104,7 @@ struct Areas {
 
 struct Bar {
     home: Rc4,
+    reload: Rc4,
     back: Rc4,
     forward: Rc4,
     tabs_x: i32,
@@ -1129,7 +1144,7 @@ impl App {
             let store_two_rows = store.two_rows();
             let focus = Some(ses.focus).filter(|f| layout.contains(*f)).unwrap_or_else(|| layout.leaves()[0]);
             let icons = Icons::new(store.dir.join("icons"));
-            let app = App {
+            let mut app = App {
                 hwnd,
                 profile,
                 font: Font::new(&cfg.theme, GetDpiForWindow(hwnd).max(96)),
@@ -1148,6 +1163,8 @@ impl App {
                 band: None,
                 book_sel: vec![],
                 renaming: vec![],
+                naming: None,
+                groups: ses.groups.clone(),
                 fetching: false,
                 keep: vec![],
                 closed: vec![],
@@ -1197,6 +1214,8 @@ impl App {
                 cfg,
                 keys,
             };
+            app.settle();
+            app.unfold(focus);
             Ok(app)
         }
     }
@@ -1231,12 +1250,14 @@ impl App {
         }
         let i = self.tabs.iter().position(|t| t.id == id)?;
         let t = self.tabs.remove(i);
+        self.settle();
         self.save = true;
         self.arrange();
         Some(t)
     }
 
-    fn adopt(&mut self, t: Tab, at: usize) {
+    fn adopt(&mut self, mut t: Tab, at: usize) {
+        t.group = 0;
         let (id, w, probing) = (t.id, t.wid(), t.probing.clone());
         if let Some((c, _)) = t.live() {
             unsafe {
@@ -1245,6 +1266,7 @@ impl App {
             }
         }
         self.tabs.insert(at.min(self.tabs.len()), t);
+        self.settle();
         if let Some(u) = probing {
             secure::probe(w, u, self.hwnd, WM_PROBE);
         }
@@ -1359,17 +1381,32 @@ impl App {
     fn tab_row(&self, s: Rc4) -> TabRow {
         let lh = self.bar.lh;
         let b = self.bar_rects(s);
-        let (x0, x1) = if self.stacked() { (b.home.x + b.home.w + self.bar.cw / 4, self.caption_buttons(s)[0].1.x) } else { (b.tabs_x, b.address.x) };
+        let (x0, x1) = if self.stacked() { (b.home.x + b.home.w + self.bar.cw / 4 + self.pins_width(s), self.caption_buttons(s)[0].1.x) } else { (b.tabs_x, b.address.x) };
         let s = self.rows(s).0;
-        let list: Vec<&Tab> = self.listed().collect();
-        if list.is_empty() {
-            return TabRow { tabs: vec![], first: 0, left: None, right: None, more: None };
+        let (mut list, mut marks) = (vec![], vec![]);
+        for t in self.listed().filter(|t| !t.pinned) {
+            let g = self.group(t.group);
+            if let Some(g) = g.filter(|g| !marks.iter().any(|m: &(u32, usize, i32)| m.0 == g.id)) {
+                let w = if g.name.is_empty() { lh } else { (text_width(&self.bar, &g.name) + 2 * self.bar.cw).min(lh * 6) };
+                marks.push((g.id, list.len(), w + self.bar.cw / 2));
+            }
+            if g.is_none_or(|g| !g.shut) {
+                list.push(t);
+            }
         }
         let (all, mode, gap) = (list.len(), self.cfg.general.tabs(), lh / 5);
         let avail = (x1 - x0 - lh * 2).max(0);
+        let cap = avail / 2 / marks.len().max(1) as i32;
+        marks.iter_mut().for_each(|m| m.2 = m.2.min(cap));
+        let avail = avail - marks.iter().map(|m| m.2).sum::<i32>();
         let focus = list.iter().position(|t| t.id == self.focus);
         let at = |x: i32, w: i32| Rc4 { x, y: s.y + gap, w, h: s.h - 2 * gap };
-        let paged = matches!(mode, 1 | 2) && avail / (all as i32) < lh * 10;
+        let mut tabs = vec![];
+        if let Some(w) = self.pin_width(s) {
+            let from = b.home.x + b.home.w + self.bar.cw / 4;
+            tabs.extend(self.listed().filter(|t| t.pinned).enumerate().map(|(i, t)| (t.id, at(from + i as i32 * w, w))));
+        }
+        let paged = matches!(mode, 1 | 2) && all > 0 && avail / (all as i32) < lh * 10;
         let (first, n, full, small) = if paged {
             let room = (avail - if mode == 1 { lh * 5 / 2 } else { lh * 2 }).max(0);
             let count = tab_page(all, 0, None, room, lh).1;
@@ -1379,19 +1416,34 @@ impl App {
             (first, n, w, w)
         } else {
             self.tab_shown.set((0, 0));
-            tab_widths(all, focus.unwrap_or(0), avail, lh)
+            if all == 0 { (0, 0, 0, 0) } else { tab_widths(all, focus.unwrap_or(0), avail, lh) }
         };
         let arrow = lh * 5 / 4;
         let scroll = paged && mode == 1;
         let mut x = x0 + if scroll { arrow } else { 0 };
-        let mut tabs = vec![];
-        for t in &list[first..first + n] {
-            let r = at(x, if t.id == self.focus { full } else { small });
-            x += r.w;
-            tabs.push((t.id, r));
+        let mut chips = vec![];
+        for i in first..=first + n {
+            for m in marks.iter().filter(|m| m.1 == i && (i < first + n || i == all)) {
+                chips.push((m.0, at(x, m.2)));
+                x += m.2;
+            }
+            if let Some(t) = list.get(i).filter(|_| i < first + n) {
+                let r = at(x, if t.id == self.focus { full } else { small });
+                x += r.w;
+                tabs.push((t.id, r));
+            }
         }
         let more = (paged && mode == 2).then(|| at(x + lh / 4, lh * 7 / 4));
-        TabRow { tabs, first, left: scroll.then(|| at(x0, arrow)), right: scroll.then(|| at(x, arrow)), more }
+        TabRow { tabs, chips, first, left: scroll.then(|| at(x0, arrow)), right: scroll.then(|| at(x, arrow)), more }
+    }
+
+    fn pin_width(&self, s: Rc4) -> Option<i32> {
+        let n = self.listed().filter(|t| t.pinned).count() as i32;
+        (n > 0).then(|| (self.bar.lh * 2).min(s.w / 3 / n))
+    }
+
+    fn pins_width(&self, s: Rc4) -> i32 {
+        self.pin_width(s).map_or(0, |w| w * self.listed().filter(|t| t.pinned).count() as i32 + self.bar.cw / 4)
     }
 
     fn turn_tabs(&mut self, by: i32) {
@@ -1408,7 +1460,7 @@ impl App {
         let strip = self.areas().strip;
         let row = self.tab_row(strip);
         let Some(r) = row.more else { return };
-        let hidden: Vec<&Tab> = self.listed().filter(|t| !row.tabs.iter().any(|s| s.0 == t.id)).collect();
+        let hidden: Vec<&Tab> = self.shown().filter(|t| !row.tabs.iter().any(|s| s.0 == t.id)).collect();
         let mut items: Vec<Item> = hidden.iter().take(TAB_MENU).map(|t| {
             let mut name: String = t.name().chars().take(40).collect();
             if t.name().chars().count() > 40 {
@@ -1424,7 +1476,7 @@ impl App {
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut at);
         }
-        menu::open(self.hwnd, at, items, self.colors, Font::new(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96)));
+        menu::open(self.hwnd, at, false, items, self.colors, Font::new(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96)));
     }
 
     fn sync_float(&self) {
@@ -1448,7 +1500,8 @@ impl App {
 
     fn tab_x(&self, id: TabId, r: Rc4) -> Option<Rc4> {
         let lh = self.bar.lh;
-        (r.w > lh * 4 || id == self.focus).then(|| {
+        let pinned = self.tab(id).is_some_and(|t| t.pinned);
+        (!pinned && (r.w > lh * 4 || id == self.focus)).then(|| {
             let s = lh * 5 / 6;
             Rc4 { x: r.x + r.w - s - lh / 4, y: r.y + (r.h - s) / 2, w: s, h: s }
         })
@@ -1456,7 +1509,7 @@ impl App {
 
     fn tab_reload(&self, id: TabId, r: Rc4) -> Option<Rc4> {
         let x = self.tab_x(id, r)?;
-        let ok = r.w > self.bar.lh * 5 && self.tab(id).is_some_and(|t| !t.is_start());
+        let ok = !self.stacked() && r.w > self.bar.lh * 5 && self.tab(id).is_some_and(|t| !t.is_start());
         ok.then_some(Rc4 { x: x.x - x.w - self.bar.lh / 6, ..x })
     }
 
@@ -1475,14 +1528,18 @@ impl App {
         let s = lh * 4 / 3;
         let y = b.y + (b.h - s) / 2;
         let top = self.rows(strip).0;
-        let k = !two as i32;
+        let again = two && !self.focused().is_start();
+        let k = (!two || again) as i32;
         let left = |i: i32| Rc4 { x: b.x + cw / 2 + i * (s + cw / 4), y, w: s, h: s };
         let (can_back, can_forward) = self.can_move();
         let hide = |r: Rc4, on: bool| if on { r } else { Rc4 { w: 0, ..r } };
         let (f, r) = (can_back as i32, can_back as i32 + can_forward as i32);
-        let (back, forward) = (hide(left(k), can_back), hide(left(k + f), can_forward));
+        let shift = if two { 0 } else { self.pins_width(strip) };
+        let past = |r: Rc4| Rc4 { x: r.x + shift, ..r };
+        let (back, forward) = (hide(past(left(k)), can_back), hide(past(left(k + f)), can_forward));
+        let reload = hide(left(0), again);
         let home = Rc4 { y: top.y + (top.h - s) / 2, ..left(0) };
-        let tabs_x = left(k + r).x + cw / 4;
+        let tabs_x = left(k + r).x + cw / 4 + shift;
         let end = if two { b.x + b.w } else { self.caption_buttons(strip)[0].1.x };
         let menu = Rc4 { x: end - s - cw / 2, y, w: s, h: s };
         let profile = Rc4 { x: menu.x - s - cw / 4, ..menu };
@@ -1505,7 +1562,7 @@ impl App {
         let v = if video::is_video(&self.focused().url) { i } else { 0 };
         let video = Rc4 { x: star.x - v, w: v, ..star };
         let key = Rc4 { x: video.x - i, ..star };
-        Bar { home, back, forward, tabs_x, address, star, video, key, ram, ext, pins, downloads, books, profile, menu }
+        Bar { home, reload, back, forward, tabs_x, address, star, video, key, ram, ext, pins, downloads, books, profile, menu }
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
@@ -1527,7 +1584,7 @@ impl App {
                 return Hit::Pin(i);
             }
             let list = [
-                (b.home, Hit::Home), (b.back, Hit::Back), (b.forward, Hit::Forward), (b.star, Hit::Star), (b.video, Hit::Video),
+                (b.home, Hit::Home), (b.reload, Hit::Reload), (b.back, Hit::Back), (b.forward, Hit::Forward), (b.star, Hit::Star), (b.video, Hit::Video),
                 (b.address, Hit::Address), (b.ext, Hit::Ext), (b.downloads, Hit::Downloads), (b.books, Hit::Books), (b.profile, Hit::Profile), (b.menu, Hit::Menu),
             ];
             if let Some(i) = list.iter().find(|i| on(&i.0)) {
@@ -1538,6 +1595,9 @@ impl App {
                 if r.is_some_and(|r| on(&r)) {
                     return h;
                 }
+            }
+            if let Some(c) = row.chips.iter().find(|c| on(&c.1)) {
+                return Hit::Group(c.0);
             }
             return row.tabs.iter().find(|t| on(&t.1)).map_or(Hit::None, |&(id, r)| {
                 if self.tab_x(id, r).is_some_and(|r| r.contains(x, y)) {
@@ -1616,7 +1676,9 @@ impl App {
         }
         let id = next_id();
         let at = self.tabs.iter().position(|t| t.id == self.focus && t.id != self.home).map_or(self.tabs.len(), |i| i + 1);
-        self.tabs.insert(at, Tab::new(id, url, title));
+        let group = self.tab(self.focus).filter(|t| t.id != self.home).map_or(0, |t| t.group);
+        self.tabs.insert(at, Tab { group, ..Tab::new(id, url, title) });
+        self.settle();
         self.save = true;
         id
     }
@@ -1636,6 +1698,7 @@ impl App {
                 self.set_page_full(None);
             }
         }
+        self.settle();
         self.save = true;
     }
 
@@ -1655,8 +1718,227 @@ impl App {
         self.tabs.iter().filter(|t| !t.blank())
     }
 
+    fn shown(&self) -> impl Iterator<Item = &Tab> {
+        self.listed().filter(|t| self.group(t.group).is_none_or(|g| !g.shut))
+    }
+
+    fn group(&self, id: u32) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    fn settle(&mut self) {
+        let App { tabs, groups, .. } = self;
+        for t in tabs.iter_mut().filter(|t| t.pinned || !groups.iter().any(|g| g.id == t.group)) {
+            t.group = 0;
+        }
+        groups.retain(|g| tabs.iter().any(|t| t.group == g.id));
+        let order = groups::order(&tabs.iter().map(|t| (t.pinned, t.group)).collect::<Vec<_>>());
+        if order.iter().enumerate().any(|(i, j)| i != *j) {
+            let mut old: Vec<Option<Tab>> = std::mem::take(tabs).into_iter().map(Some).collect();
+            tabs.extend(order.into_iter().filter_map(|i| old[i].take()));
+        }
+    }
+
+    fn unfold(&mut self, id: TabId) {
+        let g = self.tab(id).map_or(0, |t| t.group);
+        if let Some(o) = self.groups.iter_mut().find(|o| o.id == g) {
+            o.shut = false;
+        }
+    }
+
+    fn pin(&mut self, id: TabId) {
+        let Some(t) = self.tab_mut(id).filter(|t| !t.blank()) else { return };
+        t.pinned = !t.pinned;
+        self.settle();
+        self.save = true;
+    }
+
+    fn join(&mut self, id: TabId, g: u32) {
+        let Some(i) = self.tabs.iter().position(|t| t.id == id && !t.blank()) else { return };
+        let mut t = self.tabs.remove(i);
+        (t.pinned, t.group) = (t.pinned && g == 0, g);
+        let last = self.tabs.iter().rposition(|t| g != 0 && t.group == g);
+        self.tabs.insert(last.map_or(i, |l| l + 1), t);
+        self.settle();
+        if id == self.focus {
+            self.unfold(id);
+        }
+        self.save = true;
+    }
+
+    fn new_group(&mut self, id: TabId) {
+        if self.tab(id).is_none_or(|t| t.blank()) {
+            return;
+        }
+        let g = groups::fresh(&self.groups);
+        let new = g.id;
+        self.groups.push(g);
+        self.join(id, new);
+        self.name_group(new);
+    }
+
+    fn name_group(&mut self, id: u32) {
+        let Some(name) = self.group(id).map(|g| g.name.clone()) else { return };
+        self.redraw();
+        self.show_palette(Mode::Rename, &name);
+        self.renaming.clear();
+        self.naming = Some(id);
+    }
+
+    fn leave_group(&mut self, id: u32) {
+        if self.focused().group == id {
+            let next = self.shown().filter(|t| t.group != id).max_by_key(|t| t.seen).map_or(self.home, |t| t.id);
+            self.show_tab(next);
+        }
+    }
+
+    fn fold(&mut self, id: u32) {
+        let Some(g) = self.group(id) else { return };
+        let shut = !g.shut;
+        if shut {
+            self.leave_group(id);
+        }
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
+            g.shut = shut;
+        }
+        self.save = true;
+    }
+
+    fn reload_tab(&mut self, id: TabId) {
+        if id == self.focus && !self.focused().loading {
+            return self.act(Action::Reload);
+        }
+        match self.tab(id).and_then(|t| t.live().map(|l| (l.1, t.loading))) {
+            Some((w, loading)) => unsafe {
+                let _ = if loading { w.Stop() } else { w.Reload() };
+            },
+            None => self.show_tab(id),
+        }
+    }
+
+    fn drag_tab(&mut self, from: TabId, to: TabId) {
+        let find = |id| self.tabs.iter().position(|t| t.id == id);
+        let (Some(i), Some(j)) = (find(from), find(to)) else { return };
+        let (a, b) = (&self.tabs[i], &self.tabs[j]);
+        if i == j || a.pinned != b.pinned {
+            return;
+        }
+        let (mine, other) = (a.group, b.group);
+        let alone = mine != 0 && mine != other && self.tabs.iter().filter(|t| t.group == mine).count() == 1;
+        if alone && other != 0 {
+            let edge = if i < j { self.tabs.iter().rposition(|t| t.group == other) } else { self.tabs.iter().position(|t| t.group == other) };
+            if edge != Some(j) {
+                return;
+            }
+        }
+        let mut t = self.tabs.remove(i);
+        if !alone {
+            t.group = other;
+        }
+        self.tabs.insert(j, t);
+        self.settle();
+        self.save = true;
+        self.redraw();
+    }
+
+    fn tab_popup(&mut self, x: i32, y: i32) -> bool {
+        use menu::{Item, Kind, Pick};
+        const DOT: &str = "\u{E91F}";
+        let item = |icon, label: &str, p| Item::new(icon, label, "", Kind::Do(p));
+        let h = self.hit(x, y);
+        let items = if let Hit::Group(g) = h {
+            let Some(now) = self.group(g).map(|g| g.color % groups::COLORS.len()) else { return false };
+            let colors = groups::COLORS.iter().enumerate().map(|(i, (c, n))| {
+                Item::new(DOT, lang::pick(*n), if i == now { "\u{2713}" } else { "" }, Kind::Do(Pick::GroupColor(g, i))).tint(*c)
+            });
+            vec![
+                item("\u{E8AC}", tr!("Rename group", "グループの名前を変える", "重命名分组"), Pick::GroupName(g)),
+                Item::new("\u{E790}", tr!("Color", "色", "颜色"), "", Kind::Sub(colors.collect())),
+                Item::line(),
+                item("", tr!("Ungroup", "グループを解除", "取消分组"), Pick::GroupFree(g)),
+                item("\u{E711}", tr!("Close all tabs in the group", "グループのタブをすべて閉じる", "关闭分组中的所有标签页"), Pick::GroupClose(g)),
+            ]
+        } else if let Some(t) = self.tab_at(x, y).and_then(|id| self.tab(id)) {
+            let id = t.id;
+            let pin = if t.pinned { ("\u{E77A}", tr!("Unpin tab", "ピン留めを外す", "取消固定标签页")) } else { ("\u{E718}", tr!("Pin tab", "タブをピン留め", "固定标签页")) };
+            let mut v = vec![
+                item("\u{E72C}", tr!("Reload", "再読み込み", "重新加载"), Pick::TabReload(id)),
+                item(pin.0, pin.1, Pick::TabPin(id)),
+                Item::line(),
+                item("\u{E8F4}", tr!("Add to new group", "新しいグループに追加", "添加到新分组"), Pick::TabNewGroup(id)),
+            ];
+            let others: Vec<Item> = self.groups.iter().filter(|g| g.id != t.group).map(|g| {
+                let mut name: String = g.label().chars().take(40).collect();
+                if g.label().chars().count() > 40 {
+                    name.push('…');
+                }
+                item(DOT, &name, Pick::TabGroup(id, g.id)).tint(g.rgb())
+            }).collect();
+            if !others.is_empty() {
+                v.push(Item::new("", tr!("Add to group", "グループに追加", "添加到分组"), "", Kind::Sub(others)));
+            }
+            if t.group != 0 {
+                v.push(item("", tr!("Remove from group", "グループから外す", "从分组中移除"), Pick::TabGroup(id, 0)));
+            }
+            v.push(Item::line());
+            v.push(item("\u{E711}", tr!("Close tab", "タブを閉じる", "关闭标签页"), Pick::TabClose(id)));
+            if self.listed().any(|o| o.id != id && !o.pinned) {
+                v.push(item("", tr!("Close other tabs", "ほかのタブを閉じる", "关闭其他标签页"), Pick::TabOthers(id)));
+            }
+            if !self.closed.is_empty() {
+                v.push(Item::new("\u{E7A7}", tr!("Reopen closed tab", "閉じたタブを開き直す", "重新打开关闭的标签页"), self.keys.name(Action::TabReopen), Kind::Do(Pick::Act(Action::TabReopen))));
+            }
+            v
+        } else {
+            return false;
+        };
+        float::hide(self.hwnd);
+        let mut at = POINT { x, y };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut at);
+        }
+        menu::open(self.hwnd, at, true, items, self.colors, Font::new(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96)));
+        true
+    }
+
+    fn tab_pick(&mut self, p: menu::Pick) {
+        use menu::Pick::*;
+        match p {
+            TabPin(id) => self.pin(id),
+            TabReload(id) => self.reload_tab(id),
+            TabClose(id) => self.close_tab(id),
+            TabOthers(id) => {
+                self.show_tab(id);
+                let all: Vec<TabId> = self.listed().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
+                all.into_iter().for_each(|t| self.close_tab(t));
+            }
+            TabNewGroup(id) => return self.new_group(id),
+            TabGroup(id, g) => self.join(id, g),
+            GroupName(g) => return self.name_group(g),
+            GroupColor(g, c) => {
+                if let Some(g) = self.groups.iter_mut().find(|o| o.id == g) {
+                    g.color = c;
+                }
+                self.save = true;
+            }
+            GroupFree(g) => {
+                self.groups.retain(|o| o.id != g);
+                self.settle();
+                self.save = true;
+            }
+            GroupClose(g) => {
+                self.leave_group(g);
+                let all: Vec<TabId> = self.tabs.iter().filter(|t| t.group == g).map(|t| t.id).collect();
+                all.into_iter().for_each(|t| self.close_tab(t));
+            }
+            _ => {}
+        }
+        self.focus_page();
+        self.redraw();
+    }
+
     fn recent(&self, not: TabId) -> TabId {
-        self.listed().filter(|t| t.id != not).max_by_key(|t| t.seen).map_or(self.home, |t| t.id)
+        self.shown().filter(|t| t.id != not).max_by_key(|t| t.seen).map_or(self.home, |t| t.id)
     }
 
     fn tidy(&mut self) {
@@ -1681,6 +1963,7 @@ impl App {
             self.addr_left = false;
         }
         self.focus = id;
+        self.unfold(id);
         if id == self.home {
             self.load_sites();
         }
@@ -2249,7 +2532,7 @@ impl App {
         let (cw, lh, c) = (p.f.cw, p.f.lh, p.c);
         let row = self.tab_row(s);
         let on = |h: Hit| self.hot == h;
-        let all = self.listed().count();
+        let all = self.shown().count();
         let last = row.first + row.tabs.len() >= all;
         for (r, h, g, can) in [(row.left, Hit::TabLeft, "\u{E76B}", row.first > 0), (row.right, Hit::TabRight, "\u{E76C}", !last)] {
             let Some(r) = r else { continue };
@@ -2262,8 +2545,29 @@ impl App {
             p.pill(r, if on(Hit::TabMore) { c.line } else { c.bar });
             p.text_center(r, &format!("+{}", all - row.tabs.len()), c.text);
         }
+        let under = |r: Rc4, g: &Group| p.fill(Rc4 { y: r.y + r.h + 1, h: (lh / 10).max(2), ..r }, g.rgb());
+        for (id, r) in &row.chips {
+            let Some(g) = self.group(*id) else { continue };
+            let q = Rc4 { x: r.x + 2, y: r.y + lh / 8, w: r.w - 2 - cw / 2, h: r.h - lh / 4 };
+            let q = if g.name.is_empty() { center(q, lh * 3 / 4) } else { q };
+            p.round(q, q.h.min(lh * 2 / 3), if on(Hit::Group(*id)) { mix(g.rgb(), c.text, 0.25) } else { g.rgb() });
+            if !g.name.is_empty() {
+                let w = p.width(&g.name);
+                if w <= q.w - cw {
+                    p.text_center(q, &g.name, groups::INK);
+                } else {
+                    p.text(Rc4 { x: q.x + cw / 2, w: q.w - cw, ..q }, &g.name, groups::INK);
+                }
+            }
+            if !g.shut {
+                under(*r, g);
+            }
+        }
         for (id, slot) in row.tabs {
             let Some(t) = self.tab(id) else { continue };
+            if let Some(g) = self.group(t.group) {
+                under(slot, g);
+            }
             let cur = id == self.focus;
             let over = on(Hit::Tab(id)) || on(Hit::TabX(id)) || on(Hit::TabR(id));
             let roomy = slot.w >= lh * 3;
@@ -2330,6 +2634,7 @@ impl App {
         let b = self.bar_rects(r);
         let t = self.focused();
         for (r, h, g) in [
+            (b.reload, Hit::Reload, if t.loading { Shape::Stop } else { Shape::Reload }),
             (b.back, Hit::Back, Shape::Back),
             (b.forward, Hit::Forward, Shape::Forward),
             (b.ext, Hit::Ext, Shape::Puzzle),
@@ -2896,6 +3201,7 @@ impl App {
             }
             MENU_RENAME => {
                 if let Some(t) = books::get(list, &path).map(|b| b.name().to_string()) {
+                    self.naming = None;
                     self.renaming = path;
                     self.show_palette(Mode::Rename, &t);
                 }
@@ -3142,7 +3448,7 @@ impl App {
             let _ = ClientToScreen(self.hwnd, &mut at);
         }
         let font = Font::new(&self.cfg.theme, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
-        menu::open(self.hwnd, at, items, self.colors, font);
+        menu::open(self.hwnd, at, false, items, self.colors, font);
     }
 
     fn show_palette(&mut self, mode: Mode, text: &str) {
@@ -3321,6 +3627,14 @@ impl App {
                 if let Some(f) = self.found.iter().find(|f| f.id == id).cloned() {
                     self.add_ext(&f.dir, &f.id);
                 }
+            }
+            What::Rename(t) if self.naming.is_some() => {
+                let id = self.naming.take();
+                if let Some(g) = self.groups.iter_mut().find(|g| Some(g.id) == id) {
+                    g.name = t.trim().to_string();
+                }
+                self.save = true;
+                self.redraw();
             }
             What::Rename(t) => {
                 let path = std::mem::take(&mut self.renaming);
@@ -4014,13 +4328,14 @@ impl App {
             TabReopen => match self.closed.pop() {
                 Some((u, t)) => {
                     let id = self.add_tab(u, t);
+                    self.join(id, 0);
                     self.show_tab(id);
                     self.focus_page();
                 }
                 None => self.say(tr!("No closed tab to reopen", "開き直せるタブがありません", "没有可以重新打开的标签页")),
             },
             TabNext | TabPrev => {
-                let ids: Vec<TabId> = self.listed().map(|t| t.id).collect();
+                let ids: Vec<TabId> = self.shown().map(|t| t.id).collect();
                 let n = ids.len();
                 if n == 0 {
                     return;
@@ -4034,12 +4349,17 @@ impl App {
                 self.focus_page();
             }
             Tab1 | Tab2 | Tab3 | Tab4 | Tab5 | Tab6 | Tab7 | Tab8 | Tab9 => {
-                let id = if a == Tab9 { self.listed().last() } else { self.listed().nth(a as usize - Tab1 as usize) }.map(|t| t.id);
+                let id = if a == Tab9 { self.shown().last() } else { self.shown().nth(a as usize - Tab1 as usize) }.map(|t| t.id);
                 if let Some(id) = id {
                     self.show_tab(id);
                     self.focus_page();
                 }
             }
+            TabPin => {
+                self.pin(self.focus);
+                self.redraw();
+            }
+            TabGroup => self.new_group(self.focus),
             TabKeep => {
                 let host = search::host(&self.focused().url).split(':').next().unwrap_or("").to_string();
                 if host.is_empty() {
@@ -4705,19 +5025,21 @@ impl App {
                     Hit::TabX(id) => self.close_tab(id),
                     Hit::Home => self.act(Action::TabNew),
                     Hit::TabLeft | Hit::TabRight => {
-                        let n = (self.tab_rects(self.areas().strip).len() as i32 - 1).max(1);
+                        let pins = self.listed().filter(|t| t.pinned).count();
+                        let n = ((self.tab_rects(self.areas().strip).len() - pins) as i32 - 1).max(1);
                         self.turn_tabs(if h == Hit::TabLeft { -n } else { n });
                     }
                     Hit::TabMore => return self.tab_menu(),
                     Hit::Back => self.act(Action::Back),
                     Hit::Forward => self.act(Action::Forward),
-                    Hit::TabR(id) if id == self.focus && !self.focused().loading => self.act(Action::Reload),
-                    Hit::TabR(id) => match self.tab(id).and_then(|t| t.live().map(|l| (l.1, t.loading))) {
-                        Some((w, loading)) => unsafe {
-                            let _ = if loading { w.Stop() } else { w.Reload() };
+                    Hit::Reload => match self.focused().live().filter(|_| self.focused().loading) {
+                        Some((_, w)) => unsafe {
+                            let _ = w.Stop();
                         },
-                        None => self.show_tab(id),
+                        None => self.act(Action::Reload),
                     },
+                    Hit::Group(g) => self.fold(g),
+                    Hit::TabR(id) => self.reload_tab(id),
                     Hit::Star => self.act(Action::BookmarkToggle),
                     Hit::Video => self.act(Action::VideoOnly),
                     Hit::Key => self.act(Action::PasswordFill),
@@ -4758,15 +5080,8 @@ impl App {
                     return self.redraw();
                 }
                 let h = self.hit(x, y);
-                if let (true, Hit::Tab(from), Hit::Tab(to) | Hit::TabX(to) | Hit::TabR(to)) = (left, self.press, h)
-                    && from != to
-                    && let Some(i) = self.tabs.iter().position(|t| t.id == from)
-                    && let Some(j) = self.tabs.iter().position(|t| t.id == to)
-                {
-                    let t = self.tabs.remove(i);
-                    self.tabs.insert(j, t);
-                    self.save = true;
-                    self.redraw();
+                if let (true, Hit::Tab(from), Hit::Tab(to) | Hit::TabX(to) | Hit::TabR(to)) = (left, self.press, h) {
+                    self.drag_tab(from, to);
                 }
                 let h = if left && matches!(self.press, Hit::Tab(_)) { self.press } else { h };
                 self.book_drag(x, y, left);
@@ -4802,7 +5117,11 @@ impl App {
                     self.redraw();
                 }
             }
-            Ev::RightUp(x, y) => self.book_menu(x, y),
+            Ev::RightUp(x, y) => {
+                if !self.tab_popup(x, y) {
+                    self.book_menu(x, y);
+                }
+            }
             Ev::BookCmd(c, path) => self.book_cmd(c, path),
             Ev::SearchText(w, q) => {
                 if self.tab(w.0).is_some() {
@@ -4907,6 +5226,7 @@ impl App {
                         }
                         menu::set_zoom(self.zoom_text());
                     }
+                    p => self.tab_pick(p),
                 }
             }
             Ev::Setting(id, c) => self.change_setting(id, c),
@@ -5051,7 +5371,7 @@ impl App {
                 .tabs
                 .iter()
                 .filter(|t| !t.url.is_empty())
-                .map(|t| SavedTab { id: t.id, url: t.url.clone(), title: t.title.clone(), at: if t.at.0 == t.url { t.at.1 } else { 0 } })
+                .map(|t| SavedTab { id: t.id, url: t.url.clone(), title: t.title.clone(), at: if t.at.0 == t.url { t.at.1 } else { 0 }, pinned: t.pinned, group: t.group })
                 .collect(),
             layout,
             focus: self.focus,
@@ -5061,6 +5381,7 @@ impl App {
             window: Some([r.left, r.top, r.right - r.left, r.bottom - r.top]),
             maximized: wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || wp.flags.contains(WPF_RESTORETOMAXIMIZED),
             keep: self.keep.clone(),
+            groups: self.groups.clone(),
             more: vec![],
         }
     }

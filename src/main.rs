@@ -19,6 +19,7 @@ mod browser;
 #[cfg(windows)]
 mod downloads;
 #[cfg(windows)]
+mod groups;
 mod icons;
 #[cfg(windows)]
 mod app;

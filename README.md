@@ -46,9 +46,12 @@ Kanso looks for a new version on GitHub shortly after it starts and every 6 hour
 
 From the left, the top row has the home button, back and forward (only when they can be used), the tabs, the address bar and the buttons. The number next to the address bar is the RAM used by all of Kanso. The "…" button opens the menu.
 
-- To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The bookmarks bar can be shown with either layout
+- To put the address bar and buttons below the tabs, use Settings > Appearance > Address bar position. The reload button then moves from the tabs to the left end of that row. The bookmarks bar can be shown with either layout
 - Press the home button or `Ctrl+T` for the home page, then just type to search or enter a URL. It opens in a new tab. Home itself is always there and takes no space among the tabs, and its address bar is in the page instead of the top row
 - Select text on a page and right-click it to search for it in a new tab
+- Right-click a tab to reload it, pin it, put it in a group, close it or close the others
+- Pinned tabs show only their icon next to the home button. They stay out of "Close other tabs" and come back at every start, even when only the home page is set to open
+- Tab groups have a name and a color. Click the name to hide or show the group's tabs, and right-click it to rename it, change the color, ungroup or close it. Dragging a tab in between a group's tabs adds it to the group. A tab moved to another window leaves its group
 - Drag tabs to reorder them. Close them with the "×", a middle click or `Alt`+click
 - Drag a tab out of the row to give it its own window, or drop it on the tabs of another window of the same profile. The page is not reloaded, so videos and unfinished text carry on
 - Closing one of several windows closes its tabs. `Ctrl+Shift+T` in another window brings them back
@@ -240,6 +243,8 @@ To change one, write `name = "key"` under `[keys]` in `config.toml`.
 | Previous tab | `Ctrl+Shift+Tab` | `tab_prev` |
 | Search tabs | `Ctrl+Shift+A` | `tabs` |
 | Keep this site in memory, or stop keeping it | None | `tab_keep` |
+| Pin or unpin tab | None | `tab_pin` |
+| Put the tab in a new group | None | `tab_group` |
 | Go to tab 1 | `Ctrl+1` | `tab_1` |
 | Go to tab 2 | `Ctrl+2` | `tab_2` |
 | Go to tab 3 | `Ctrl+3` | `tab_3` |

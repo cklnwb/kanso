@@ -21,6 +21,16 @@ pub enum Pick {
     Print,
     Quit,
     Zoom(i32),
+    TabPin(TabId),
+    TabReload(TabId),
+    TabClose(TabId),
+    TabOthers(TabId),
+    TabNewGroup(TabId),
+    TabGroup(TabId, u32),
+    GroupName(u32),
+    GroupColor(u32, usize),
+    GroupFree(u32),
+    GroupClose(u32),
 }
 
 pub enum Kind {
@@ -32,6 +42,7 @@ pub enum Kind {
 
 pub struct Item {
     pub icon: &'static str,
+    pub tint: Option<[u8; 3]>,
     pub label: String,
     pub key: String,
     pub kind: Kind,
@@ -39,7 +50,11 @@ pub struct Item {
 
 impl Item {
     pub fn new(icon: &'static str, label: &str, key: &str, kind: Kind) -> Self {
-        Item { icon, label: label.into(), key: key.into(), kind }
+        Item { icon, tint: None, label: label.into(), key: key.into(), kind }
+    }
+
+    pub fn tint(self, c: [u8; 3]) -> Self {
+        Item { tint: Some(c), ..self }
     }
 
     pub fn line() -> Self {
@@ -61,6 +76,7 @@ struct Panel {
 
 struct Menu {
     owner: HWND,
+    left: bool,
     panels: Vec<Panel>,
     colors: Colors,
     font: Font,
@@ -136,7 +152,7 @@ impl Menu {
                 p.pill(Rc4 { x: r.x + cw / 2, y: r.y + 1, w: r.w - cw, h: r.h - 2 }, c.line);
             }
             if !it.icon.is_empty() {
-                p.glyph(Rc4 { x: r.x + 2 * cw, w: lh, ..r }, it.icon, c.text, false);
+                p.glyph(Rc4 { x: r.x + 2 * cw, w: lh, ..r }, it.icon, it.tint.unwrap_or(c.text), false);
             }
             let text = Rc4 { x: r.x + left, w: r.w - left - 3 * cw, ..r };
             p.text(text, &it.label, c.text);
@@ -234,15 +250,16 @@ pub fn just_closed() -> bool {
     CLOSED.get().is_some_and(|t| t.elapsed() < Duration::from_millis(250))
 }
 
-pub fn open(owner: HWND, corner: POINT, items: Vec<Item>, colors: Colors, font: Font) {
+pub fn open(owner: HWND, corner: POINT, left: bool, items: Vec<Item>, colors: Colors, font: Font) {
     close();
     let Some(hwnd) = make(owner, true, cref(colors.line)) else { return };
     let m = work_area(corner);
     let row = row_height(&font, &items, m.bottom - m.top);
     let (w, h) = (width(&font, &items), height(&font, &items, row));
-    let x = (corner.x - w).min(m.right - w).max(m.left);
+    let x = if left { corner.x } else { corner.x - w };
+    let x = x.min(m.right - w).max(m.left);
     let y = corner.y.min(m.bottom - h).max(m.top);
-    S.set(Some(Menu { owner, panels: vec![Panel { hwnd, items, row, sel: None, from: 0 }], colors, font, hot: None }));
+    S.set(Some(Menu { owner, left, panels: vec![Panel { hwnd, items, row, sel: None, from: 0 }], colors, font, hot: None }));
     unsafe {
         let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -276,7 +293,8 @@ fn open_sub(i: usize, keys: bool) {
         let row = row_height(f, &items, m.bottom - m.top);
         let (w, h) = (width(f, &items), height(f, &items, row));
         let at = rects(f, &main.items, main.row, 1)[i].y;
-        let x = if o.left - w >= m.left { o.left - w + f.cw / 2 } else { (o.right - f.cw / 2).min(m.right - w) };
+        let side = o.right - f.cw / 2;
+        let x = if s.left && side + w <= m.right { side } else if o.left - w >= m.left { o.left - w + f.cw / 2 } else { (o.right - f.cw / 2).min(m.right - w) };
         let y = (o.top + at - gap(f)).min(m.bottom - h).max(m.top);
         let sel = keys.then_some(0);
         s.panels.push(Panel { hwnd, items, row, sel, from: i });
