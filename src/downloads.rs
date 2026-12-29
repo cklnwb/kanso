@@ -103,23 +103,30 @@ impl Downloads {
         self.list.insert(0, Got { path: path_of(&op).unwrap_or_default(), done: false, secret, running: true, op: Some(op) });
         self.list.truncate(MAX);
         self.update();
+        self.save();
     }
 
     pub fn update(&mut self) {
+        let mut changed = false;
         for g in &mut self.list {
             let Some(op) = &g.op else { continue };
-            if let Some(p) = path_of(op) {
+            let was = (g.running, g.done);
+            if let Some(p) = path_of(op).filter(|p| *p != g.path) {
+                changed = true;
                 g.path = p;
             }
             let mut s = COREWEBVIEW2_DOWNLOAD_STATE::default();
             let ok = unsafe { op.State(&mut s) }.is_ok();
             g.running = ok && s == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
             g.done = ok && s == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+            changed |= was != (g.running, g.done);
             if g.done || !ok {
                 g.op = None;
             }
         }
-        self.save();
+        if changed {
+            self.save();
+        }
     }
 
     pub fn forget(&mut self, path: &str) {

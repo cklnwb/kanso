@@ -123,6 +123,7 @@ pub enum Ev {
     TranslateFound(Wid, u32, String),
     TranslateDone(Wid, u32, std::result::Result<String, &'static str>),
     TranslateMore,
+    DownloadTick,
     Wheel(i32),
     FloatClick(TabId, bool),
     Tick,
@@ -180,7 +181,7 @@ impl Ev {
 
     fn quiet(&self) -> bool {
         use Ev::*;
-        matches!(self, Mouse(..) | MouseLeave | Moved | Resized | Tick | LoadTick | Cover | Activated(_) | ReadAt(..) | Dirty(_) | PaletteHover(_) | MarkOver(_) | Zoom(..))
+        matches!(self, Mouse(..) | MouseLeave | Moved | Resized | Tick | LoadTick | DownloadTick | Cover | Activated(_) | ReadAt(..) | Dirty(_) | PaletteHover(_) | MarkOver(_) | Zoom(..))
     }
 }
 
@@ -199,6 +200,46 @@ thread_local! {
     static BUTTON_READY: Cell<u32> = Cell::new(unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) });
     static BG: Cell<COLORREF> = const { Cell::new(COLORREF(0)) };
     static KEYS: RefCell<Rc<KeyMap>> = RefCell::new(Rc::default());
+    static LEFT: RefCell<Vec<Left>> = const { RefCell::new(vec![]) };
+}
+
+struct Left {
+    wid: Wid,
+    secret: bool,
+    downloads: i32,
+    ctl: ICoreWebView2Controller,
+}
+
+fn let_go(wid: Wid, secret: bool, downloads: i32, ctl: ICoreWebView2Controller) {
+    unsafe {
+        if downloads <= 0 {
+            let _ = ctl.Close();
+            return;
+        }
+        let _ = ctl.SetIsVisible(false);
+        if let Ok(w) = ctl.CoreWebView2().and_then(|w| w.cast::<ICoreWebView2_8>()) {
+            let _ = w.SetIsMuted(true);
+        }
+    }
+    LEFT.with_borrow_mut(|l| l.push(Left { wid, secret, downloads, ctl }));
+}
+
+fn left_counts(wid: Wid, d: i32) {
+    let done = LEFT.with_borrow_mut(|l| {
+        let i = l.iter().position(|x| x.wid == wid)?;
+        l[i].downloads += d;
+        (l[i].downloads <= 0).then(|| l.remove(i))
+    });
+    if let Some(x) = done {
+        let _ = unsafe { x.ctl.Close() };
+    }
+}
+
+fn close_left(open: bool, secret: bool) {
+    let gone: Vec<Left> = LEFT.with_borrow_mut(|l| l.extract_if(.., |x| if x.secret { secret } else { open }).collect());
+    for x in gone {
+        let _ = unsafe { x.ctl.Close() };
+    }
 }
 
 const NO_WINDOW: HWND = HWND(std::ptr::null_mut());
@@ -443,6 +484,11 @@ fn remove(apps: &mut Vec<App>, i: usize) {
             let _ = ctl.SetParentWindow(b.hwnd);
         }
     }
+    LEFT.with_borrow(|l| {
+        for x in l {
+            let _ = unsafe { x.ctl.SetParentWindow(b.hwnd) };
+        }
+    });
     if MAIN.get() == hwnd {
         MAIN.set(b.hwnd);
         wake();
@@ -687,6 +733,7 @@ const TAB_MENU: usize = 25;
 const COVER_TIMER: usize = 3;
 const LOAD_TIMER: usize = 4;
 const TRANSLATE_TIMER: usize = 5;
+const DOWNLOAD_TIMER: usize = 6;
 const LOAD_GIVE: u32 = 1000;
 
 #[derive(Default)]
@@ -1757,9 +1804,7 @@ impl App {
                 p.finish(None);
             }
             if let Some((c, _)) = t.live() {
-                unsafe {
-                    let _ = c.Close();
-                }
+                let_go(t.wid(), self.secret, t.downloads, c.clone());
             }
             if self.page_full == Some(id) {
                 self.set_page_full(None);
@@ -2046,6 +2091,14 @@ impl App {
         [!(self.others.0 || rest), !(self.others.1 || self.secret && rest)]
     }
 
+    fn stop_all(&mut self, open: bool, secret: bool) {
+        self.downloads.stop(open, secret);
+        close_left(open, secret);
+        if if self.secret { secret } else { open } {
+            self.tabs.iter_mut().for_each(|t| t.downloads = 0);
+        }
+    }
+
     fn cut_by_closing(&mut self, ids: &[TabId]) -> Vec<String> {
         let [open, secret] = self.last_live(ids);
         let mut files = if open { self.downloads.running(false) } else { vec![] };
@@ -2268,11 +2321,10 @@ impl App {
     }
 
     fn discard(&mut self, id: TabId) {
+        let secret = self.secret;
         let Some(t) = self.tab_mut(id) else { return };
         if let Page::Live { ctl, .. } = std::mem::take(&mut t.page) {
-            unsafe {
-                let _ = ctl.Close();
-            }
+            let_go(t.wid(), secret, t.downloads, ctl);
         }
         t.generation += 1;
         (t.warn, t.probing) = (None, None);
@@ -3434,7 +3486,30 @@ impl App {
     fn refresh_downloads(&mut self) {
         if self.pal.mode == Mode::Downloads {
             self.refresh_palette();
+            self.time_downloads();
         }
+    }
+
+    fn time_downloads(&self) {
+        unsafe {
+            if self.pal.open && self.pal.mode == Mode::Downloads && self.downloads.busy() {
+                SetTimer(Some(self.hwnd), DOWNLOAD_TIMER, 500, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), DOWNLOAD_TIMER);
+            }
+        }
+    }
+
+    fn follow_downloads(&mut self) {
+        let was = self.downloads.busy();
+        self.downloads.update();
+        if was != self.downloads.busy() {
+            self.redraw();
+        }
+        let hot = self.pal.hot;
+        self.refresh_downloads();
+        self.pal.hot = hot;
+        self.time_downloads();
     }
 
     fn refresh_palette(&mut self) {
@@ -4256,6 +4331,7 @@ impl App {
             Downloads => {
                 self.downloads.update();
                 self.show_palette(Mode::Downloads, "");
+                self.time_downloads();
             }
             ProfileAsk => {
                 let on = !self.store.ask_profile();
@@ -4773,6 +4849,8 @@ impl App {
             Ev::Download(w, d) => {
                 if let Some(t) = self.cur(w) {
                     t.downloads = (t.downloads + d).max(0);
+                } else {
+                    left_counts(w, d);
                 }
                 self.downloads.update();
                 self.redraw();
@@ -4809,6 +4887,9 @@ impl App {
                 let ids: Vec<TabId> = if whole { self.tabs.iter().map(|t| t.id).collect() } else { vec![w.0] };
                 for id in ids {
                     let seen = self.layout.contains(id);
+                    if whole && let Some(t) = self.tab_mut(id) {
+                        t.downloads = 0;
+                    }
                     self.discard(id);
                     if let Some(t) = self.tab_mut(id)
                         && seen
@@ -4819,6 +4900,7 @@ impl App {
                 }
                 if whole {
                     self.downloads.stop(true, true);
+                    close_left(true, true);
                     self.helper = Page::None;
                     self.job_busy = false;
                     self.jobs.clear();
@@ -5122,6 +5204,7 @@ impl App {
             }
             Ev::TranslatePage(w) => self.translate_page(w),
             Ev::TranslateMore => self.translate_more(),
+            Ev::DownloadTick => self.follow_downloads(),
             Ev::TranslateFound(w, turn, j) => {
                 let hwnd = self.hwnd;
                 let Some(t) = self.cur(w) else { return };
@@ -5201,6 +5284,9 @@ impl App {
             }
             Ev::Tick => {
                 crate::hyper::finish();
+                if self.downloads.busy() {
+                    self.follow_downloads();
+                }
                 self.check_covered();
                 self.measure_ram();
                 self.manage_memory();
@@ -5390,7 +5476,7 @@ impl App {
             }
             Ev::Shut(ids) => {
                 let [open, secret] = self.last_live(&ids);
-                self.downloads.stop(open, secret);
+                self.stop_all(open, secret);
                 self.end_tabs(ids);
                 self.redraw();
                 if self.pal.open {
@@ -5398,6 +5484,9 @@ impl App {
                 }
             }
             Ev::Quit => {
+                let ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+                let [open, secret] = self.last_live(&ids);
+                self.stop_all(open || self.alone, secret || self.alone);
                 if self.alone {
                     self.save_session();
                     if let Page::Live { ctl, .. } = std::mem::take(&mut self.helper) {
@@ -5418,9 +5507,7 @@ impl App {
                         p.finish(None);
                     }
                     if let Page::Live { ctl, .. } = std::mem::take(&mut t.page) {
-                        unsafe {
-                            let _ = ctl.Close();
-                        }
+                        let_go(t.wid(), self.secret, t.downloads, ctl);
                     }
                 }
                 self.gone = true;
@@ -6053,6 +6140,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == FOCUS_TIMER => post(Ev::Activated(true)),
             WM_TIMER if wp.0 == COVER_TIMER => post(Ev::Cover),
             WM_TIMER if wp.0 == TRANSLATE_TIMER => post(Ev::TranslateMore),
+            WM_TIMER if wp.0 == DOWNLOAD_TIMER => post(Ev::DownloadTick),
             WM_TIMER if wp.0 == LOAD_TIMER => post(Ev::LoadTick),
             WM_TIMER => post(Ev::Tick),
             WM_DPICHANGED => {

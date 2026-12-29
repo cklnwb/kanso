@@ -153,7 +153,7 @@ pub struct Palette {
     pub sel: usize,
     top: usize,
     rows: usize,
-    hot: Option<usize>,
+    pub hot: Option<usize>,
     hints: std::cell::RefCell<Vec<(i32, i32, &'static str)>>,
     query: String,
     pub links: Option<Vec<Link>>,
