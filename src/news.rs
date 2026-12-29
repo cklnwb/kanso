@@ -29,7 +29,7 @@ pub const NOTES: &[Note] = &[
         ["Import bookmarks was added to the … menu under Bookmarks and history", "「…」の「ブックマークと履歴」に「ブックマークをインポート」を足しました", "“…”菜单的“书签和浏览记录”中新增“导入书签”"],
         ["Translate selected text by right-clicking it, or a whole page with Ctrl+Shift+X. The text is sent to Google Translate", "選んだ文字を右クリックすると翻訳できます。ページ全体は Ctrl+Shift+X で訳せます。文字は Google 翻訳に送られます", "右键点击所选文字即可翻译，按 Ctrl+Shift+X 可翻译整个网页。文字会发送至 Google 翻译"],
         ["Closing a window or tab asks first if that would stop a download", "ウィンドウやタブを閉じるとダウンロードが止まるときは、閉じる前に確認します", "关闭窗口或标签页会中断下载时，会先询问"],
-        ["The download list now shows progress as it happens, and downloads started from a tab that has closed are followed to the end", "ダウンロードの一覧で、進み具合がその場で変わるようにしました。始めたタブを閉じても、最後まで正しく表示します", "下载列表会实时显示进度。即使开始下载的标签页已关闭，也会正确显示到完成"],
+        ["The download list now shows progress as it happens, and downloads started from a tab that has closed are followed to the end. A download that starts over after a lost connection stays on one line", "ダウンロードの一覧で、進み具合がその場で変わるようにしました。始めたタブを閉じても、最後まで正しく表示します。通信が切れて受信をやり直しても、1つの行のまま表示します", "下载列表会实时显示进度。即使开始下载的标签页已关闭，也会正确显示到完成。连接中断后重新下载时，仍只显示为一行"],
         ["Closing a tab opens the home page when all other tabs are unloaded, instead of loading one of them", "タブを閉じたとき、ほかのタブがすべてアンロードされていれば、読み込み直さずにホームを開きます", "关闭标签页时，如果其他标签页均已释放，则打开主页，而不会重新加载它们"],
         ["If HyperDownload is installed, downloads are sent to it. If it cannot take one, Kanso downloads the file itself", "HyperDownload が入っていれば、ダウンロードを渡します。渡せないときは、これまでどおり Kanso が保存します", "如已安装 HyperDownload，下载会交给它处理。无法交给它时，由 Kanso 自行下载"],
         ["A Windows notification appears when a new version of Kanso has been installed", "Kanso の新しい版が入ると、Windows の通知でお知らせします", "Kanso 新版本安装后，会显示 Windows 通知"],

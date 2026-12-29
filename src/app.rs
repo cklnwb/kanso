@@ -82,7 +82,7 @@ pub enum Ev {
     StoreRemove(Wid),
     StoreDone(Option<(PathBuf, String)>, String),
     Download(Wid, i32),
-    DownloadNew(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation, bool),
+    DownloadNew(ICoreWebView2DownloadOperation, Option<ICoreWebView2DownloadOperation>, bool),
     DownloadHanded(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation),
     Suspended(Wid, bool),
     Crashed(Wid, bool),
@@ -4856,8 +4856,8 @@ impl App {
                 self.redraw();
                 self.refresh_downloads();
             }
-            Ev::DownloadNew(op, secret) => {
-                self.downloads.start(op, secret);
+            Ev::DownloadNew(op, old, secret) => {
+                self.downloads.start(op, old, secret);
                 self.redraw();
                 self.refresh_downloads();
             }

@@ -174,7 +174,7 @@ The home page, the last tabs and the home page, or only the last tabs. Saved per
 
 ## Downloads
 
-The down arrow or `Ctrl+J` opens the list. `Enter` opens a file, `Ctrl+Enter` shows it in its folder, and `Ctrl+Delete` removes it from the list without deleting the file.
+The down arrow or `Ctrl+J` opens the list. `Enter` opens a file, `Ctrl+Enter` shows it in its folder, and `Ctrl+Delete` removes it from the list without deleting the file. A download that starts over after a lost connection stays on one line.
 
 If closing a window or tab would stop a download, Kanso asks first. It does not ask while another loaded tab keeps the download going.
 

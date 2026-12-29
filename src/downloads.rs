@@ -23,7 +23,7 @@ pub struct Downloads {
     pub list: Vec<Got>,
 }
 
-fn path_of(op: &ICoreWebView2DownloadOperation) -> Option<String> {
+pub fn path_of(op: &ICoreWebView2DownloadOperation) -> Option<String> {
     let mut s = PWSTR::null();
     unsafe { op.ResultFilePath(&mut s) }.ok()?;
     Some(webview2_com::take_pwstr(s)).filter(|s| !s.is_empty())
@@ -99,7 +99,11 @@ impl Downloads {
         Some(g.name().to_string())
     }
 
-    pub fn start(&mut self, op: ICoreWebView2DownloadOperation, secret: bool) {
+    pub fn start(&mut self, op: ICoreWebView2DownloadOperation, old: Option<ICoreWebView2DownloadOperation>, secret: bool) {
+        if let Some(g) = self.list.iter_mut().find(|g| old.is_some() && g.op == old) {
+            g.op = Some(op);
+            return self.update();
+        }
         self.list.insert(0, Got { path: path_of(&op).unwrap_or_default(), done: false, secret, running: true, op: Some(op) });
         self.list.truncate(MAX);
         self.update();

@@ -1,7 +1,9 @@
 use crate::app::{Ev, Wid, post, post_tab};
+use crate::downloads::path_of;
 use crate::keys::{ALT, CTRL, KeyMap, SHIFT};
 use crate::search;
 use crate::ui::wide;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -376,13 +378,30 @@ pub fn attach(id: Wid, ctl: &ICoreWebView2Controller, wv: &ICoreWebView2, keys: 
         }
         let secret = o.secret;
         if let Ok(w) = wv.cast::<ICoreWebView2_4>() {
+            let active: RefCell<Vec<(Vec<ICoreWebView2DownloadOperation>, Rc<Cell<bool>>)>> = RefCell::default();
             w.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |w, a| {
                     let Some(a) = a else { return Ok(()) };
                     let op = a.DownloadOperation()?;
                     post(Ev::Download(id, 1));
-                    post_tab(id.0, Ev::DownloadNew(op.clone(), secret));
-                    let running = Rc::new(std::cell::Cell::new(true));
+                    let running = Rc::new(Cell::new(true));
+                    let old = {
+                        let mut list = active.borrow_mut();
+                        list.retain(|a| a.1.get());
+                        let path = path_of(&op);
+                        let a = list.iter_mut().find(|a| path.is_some() && a.0.last().and_then(path_of) == path);
+                        if let Some((ops, on)) = a {
+                            let old = ops.last().cloned();
+                            ops.push(op.clone());
+                            std::mem::replace(on, running.clone()).set(false);
+                            post(Ev::Download(id, -1));
+                            old
+                        } else {
+                            list.push((vec![op.clone()], running.clone()));
+                            None
+                        }
+                    };
+                    post_tab(id.0, Ev::DownloadNew(op.clone(), old, secret));
                     let state = running.clone();
                     let mut t = 0i64;
                     op.add_StateChanged(
