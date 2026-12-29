@@ -1369,7 +1369,7 @@ impl App {
             if self.layout.leaves().len() > 1 {
                 self.remove_pane(id);
             } else {
-                let next = self.recent(id);
+                let next = self.recent(&[id]);
                 self.layout.replace(id, next);
                 self.focus_pane(next);
             }
@@ -2045,8 +2045,8 @@ impl App {
         self.redraw();
     }
 
-    fn recent(&self, not: TabId) -> TabId {
-        self.shown().filter(|t| t.id != not).max_by_key(|t| t.seen).map_or(self.home, |t| t.id)
+    fn recent(&self, not: &[TabId]) -> TabId {
+        self.shown().filter(|t| t.held() && !not.contains(&t.id)).max_by_key(|t| t.seen).map_or(self.home, |t| t.id)
     }
 
     fn tidy(&mut self) {
@@ -2126,7 +2126,7 @@ impl App {
 
     fn end_tabs(&mut self, ids: Vec<TabId>) {
         if ids.len() > 1 && ids.contains(&self.focus) {
-            let next = self.shown().filter(|t| !ids.contains(&t.id)).max_by_key(|t| t.seen).map_or(self.home, |t| t.id);
+            let next = self.recent(&ids);
             self.show_tab(next);
         }
         ids.into_iter().for_each(|id| self.end_tab(id));
@@ -2146,7 +2146,7 @@ impl App {
             if self.layout.leaves().len() > 1 {
                 self.remove_pane(id);
             } else {
-                let next = self.recent(id);
+                let next = self.recent(&[id]);
                 self.layout.replace(id, next);
                 self.focus_pane(next);
             }

@@ -54,7 +54,7 @@ From the left, the top row has the home button, back and forward (only when they
 - Right-click a tab to reload it, pin it, put it in a group, close it or close the others
 - Pinned tabs show only their icon next to the home button. They stay out of "Close other tabs" and come back at every start, even when only the home page is set to open
 - Tab groups have a name and a color. Click the name to hide or show the group's tabs (the tab you are viewing stays), and right-click it to rename it, change the color, ungroup or close it. Dragging a tab in between a group's tabs adds it to the group. A tab moved to another window leaves its group
-- Drag tabs to reorder them. Close them with the "×", a middle click or `Alt`+click
+- Drag tabs to reorder them. Close them with the "×", a middle click or `Alt`+click. Closing the tab you are viewing shows the loaded tab you used last, or the home page if every other tab is unloaded
 - Drag a tab out of the row to give it its own window, or drop it on the tabs of another window of the same profile. The page is not reloaded, so videos and unfinished text carry on
 - Closing one of several windows closes its tabs. `Ctrl+Shift+T` in another window brings them back
 - `F11` full screen also hides the tabs and the address bar

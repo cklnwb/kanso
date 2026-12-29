@@ -30,6 +30,7 @@ pub const NOTES: &[Note] = &[
         ["Translate selected text by right-clicking it, or a whole page with Ctrl+Shift+X. The text is sent to Google Translate", "選んだ文字を右クリックすると翻訳できます。ページ全体は Ctrl+Shift+X で訳せます。文字は Google 翻訳に送られます", "右键点击所选文字即可翻译，按 Ctrl+Shift+X 可翻译整个网页。文字会发送至 Google 翻译"],
         ["Closing a window or tab asks first if that would stop a download", "ウィンドウやタブを閉じるとダウンロードが止まるときは、閉じる前に確認します", "关闭窗口或标签页会中断下载时，会先询问"],
         ["The download list now shows progress as it happens, and downloads started from a tab that has closed are followed to the end", "ダウンロードの一覧で、進み具合がその場で変わるようにしました。始めたタブを閉じても、最後まで正しく表示します", "下载列表会实时显示进度。即使开始下载的标签页已关闭，也会正确显示到完成"],
+        ["Closing a tab opens the home page when all other tabs are unloaded, instead of loading one of them", "タブを閉じたとき、ほかのタブがすべてアンロードされていれば、読み込み直さずにホームを開きます", "关闭标签页时，如果其他标签页均已释放，则打开主页，而不会重新加载它们"],
         ["If HyperDownload is installed, downloads are sent to it. If it cannot take one, Kanso downloads the file itself", "HyperDownload が入っていれば、ダウンロードを渡します。渡せないときは、これまでどおり Kanso が保存します", "如已安装 HyperDownload，下载会交给它处理。无法交给它时，由 Kanso 自行下载"],
         ["A Windows notification appears when a new version of Kanso has been installed", "Kanso の新しい版が入ると、Windows の通知でお知らせします", "Kanso 新版本安装后，会显示 Windows 通知"],
         ["The first start asks whether to make Kanso the default browser", "最初に開いたときに、既定のブラウザにするかどうかを聞きます", "首次启动时会询问是否设为默认浏览器"],
